@@ -265,7 +265,7 @@ Set *Keep the prompts, to train a local judge* to `on` (the `corpus` option, in 
 
 - **What is kept.** The text of each judged prompt, up to 32,000 characters (its full length is noted), in its own file `$CLAUDE_CONFIG_DIR/pignon/corpus/<session>-<n>.json`. `session` and `n` are the keys of its line in the decision log, where the tiers, the judges' answers, the oracle's verdict, the turn's outcome and your mark are. A `/clear` starts a new `session`. Like the log, a session keeps its newest 3,000 prompts. Acknowledgements are not kept, nor prompts that were not routed (pignon off or pinned).
 - **Where it stays.** In a folder only you can enter, on this Mac; pignon sets its rights again before each prompt it keeps. Nothing reads it but you and a training run on this Mac; pignon sends it nowhere. A file older than 90 days is deleted at each session start, with the corpus on or off, as long as pignon is enabled; delete the folder to clear everything. Prompts hold whatever you typed or pasted, secrets included: mind the folder in backups and when sharing.
-- **How much it takes.** At about a cent per oracle label, a few hundred labelled prompts cost a few dollars and some weeks of ordinary work. The judge is trained, and checked on prompts it was not trained on, once there are enough.
+- **How much it takes.** At about a cent per oracle label, a few hundred labelled prompts cost a few dollars and some weeks of ordinary work. The judge is trained, and checked on prompts it was not trained on, once there are enough: see [Training the judge](#training-the-judge).
 
 ### What the first measurement said
 
@@ -280,6 +280,25 @@ On 2026-11-02, 115 decisions were logged, 45 with laya's probabilities and Opus'
 | laya | 10 of 38 (26%) |
 
 Laya said `hard` 26 times, and Opus agreed 4 times. On an Opus session the hybrid's downgrades go no lower than laya's verdict, so it inherits that lean. Haiku's confidence ran from 0.4 to 0.7, its misses spread across that range, so it says nothing of when Haiku is wrong, and it never reaches the 0.85 downgrade bar.
+
+### Training the judge
+
+`training/train_judge.py` fine-tunes laya-conductor on the corpus and scores it against Haiku. It runs on this Mac with the Python of pignon's venv, which already holds laya-mlx and MLX from the daemon's hash-checked lock, and it writes only to `$CLAUDE_CONFIG_DIR/pignon/training/`, a folder only you can enter.
+
+```sh
+PY=~/.claude/pignon/venv/bin/python
+$PY training/train_judge.py gather --config-dir ~/.claude --config-dir ~/other/.claude-config
+$PY training/train_judge.py crossval   # five fine-tunes, calibration, scorecard: about 10 minutes on an M5 Pro
+$PY training/train_judge.py final      # only once the scorecard passes
+```
+
+- **gather** joins each kept prompt with Opus's verdict and keeps what the model reads at run time: the first 400 characters and the context size. It drops prompts Opus did not answer, follow-ups Opus told to keep their tier, exact duplicates and prompts under 20 characters, and prints how many each filter removed.
+- **crossval** deals whole sessions into five groups, so near-identical prompts of one session never sit on both sides. Each run trains on three groups, fits the temperature on the fourth and is scored on the fifth. Every prompt then gets one prediction from a model that never saw it. One more run leaves out the largest project. The scorecard asks for at least Haiku's agreement with Opus on the same prompts, at most 2% of hard prompts sent to the trivial tier, at most 10% sent below Opus's tier, a calibration error of at most 0.10, and at most 5 points lost on the unseen project. `report.json` holds the figures and no prompt text.
+- **final** trains on every prompt, then writes a checkpoint with its own `pins.json`. It reloads that checkpoint the way the daemon does (float16, hashes checked), compares it with the trained model and times it. Adopting it is a separate change: its hashes go into `daemon/pignon_decider/checkpoint.py`, and it runs in shadow mode first.
+
+The lower 22 of the encoder's 28 layers stay frozen: their output is computed once, and each run trains the top 6 layers and the decision head. Opus's confidence sets the target's weight (a 0.85 verdict pulls harder than a 0.45 one), and hard prompts, the rarest, weigh about three times a standard one. The question's wording stays the one laya-conductor was trained on, and a check at start-up stops the run if the training forward pass and laya's runtime disagree on a prompt. laya supports one temperature for a choice question, so calibration fits one. `--limit 60 --folds 3 --epochs 1` checks the mechanics in a minute; its scorecard means nothing.
+
+The trained weights stay on this Mac: a model fine-tuned on your prompts can repeat pieces of them.
 
 ## Limits
 
@@ -299,4 +318,4 @@ Laya said `hard` 26 times, and Opus agreed 4 times. On an Opus session the hybri
 
 ## Tests
 
-`claude plugin test plugins/pignon` runs the mod's tests against a mocked engine. The daemon's own tests are standard-library `unittest` (`cd daemon && python3 -m unittest discover -s tests -t .`); the opt-in smoke test against the real model is described at the top of `daemon/tests/test_smoke_mlx.py`. The mod has been started in a live session (setup and the daemon launch worked), but its routing decisions on real prompts have not been reviewed yet.
+`claude plugin test plugins/pignon` runs the mod's tests against a mocked engine. The daemon's own tests are standard-library `unittest` (`cd daemon && python3 -m unittest discover -s tests -t .`); the opt-in smoke test against the real model is described at the top of `daemon/tests/test_smoke_mlx.py`. The training data side has its own (`cd training && python3 -m unittest discover -s tests -t .`), also standard-library only. The mod has been started in a live session (setup and the daemon launch worked), but its routing decisions on real prompts have not been reviewed yet.
