@@ -21,6 +21,7 @@ pignon 0.1.5 is in a measurement phase. It routes, but nobody has yet checked it
 
 - **Shadow mode is the default and the place to be.** Decisions are shown and logged; nothing is switched.
 - **The judges are unproven.** Haiku's confidence is its own estimate. The local model's 0.7 downgrade bar is provisional, and its published accuracy could not be reproduced (see [Limits](#limits)).
+- **Training the local model on your prompts did not make it a judge.** Trained on 1,408 prompts labelled by Opus, it picks Opus's tier 61.5% of the time, against 74.6% for Haiku; see [What the training said](#what-the-training-said). Two untrained candidates did no better: vegaml (17.5%) and a classifier on a frozen Qwen3.5-0.8B (64.3%); see [Two judges without training](#two-judges-without-training). Haiku is the judge to measure.
 - **The hybrid judge is simulated, not built.** The stats score it from laya's and Haiku's verdicts; see [The hybrid, simulated](#the-hybrid-simulated).
 
 ### Setting up a measurement
@@ -299,6 +300,48 @@ $PY training/train_judge.py final      # only once the scorecard passes
 The lower 22 of the encoder's 28 layers stay frozen: their output is computed once, and each run trains the top 6 layers and the decision head. Opus's confidence sets the target's weight (a 0.85 verdict pulls harder than a 0.45 one), and hard prompts, the rarest, weigh about three times a standard one. The question's wording stays the one laya-conductor was trained on, and a check at start-up stops the run if the training forward pass and laya's runtime disagree on a prompt. laya supports one temperature for a choice question, so calibration fits one. `--limit 60 --folds 3 --epochs 1` checks the mechanics in a minute; its scorecard means nothing.
 
 The trained weights stay on this Mac: a model fine-tuned on your prompts can repeat pieces of them.
+
+### What the training said
+
+Two runs, a week apart, on the corpus of two config folders, one for work and one personal. Both failed the scorecard, so no checkpoint was written and **Haiku stays the judge**. Every figure is from prompts the scored model was not trained on, with whole sessions held out.
+
+| Judge | Picks Opus's tier | `hard` found | `hard` sent to trivial | Sent below Opus's tier |
+| --- | --- | --- | --- | --- |
+| Haiku (on the 1,224 prompts it answered) | 74.6% | 170 of 204 | 2 of 204 | 7.2% |
+| a classifier on word and letter n-grams, not laya | 62.6% | 27 of 218 | 3 of 218 | 18.3% |
+| laya, every layer trained (2026-11-22) | 61.5% (58.9 to 64.0) | 52 of 218 | 13 of 218 | 19.9% |
+| always `standard` | 54.0% | 0 of 218 | 0 of 218 | 15.5% |
+| laya, top 6 layers trained with `train_judge.py` (2026-11-15, on 950 prompts) | 37.6% | | 19 of 154 | 25% |
+
+- **2026-11-15, `train_judge.py` as described above.** On 950 prompts from 181 sessions, the trained model picked Opus's tier 37.6% of the time, below the shipped checkpoint (39.5%) and always answering `standard` (52.9%). It never scored above 56% on its own training prompts. That looked like a model that cannot learn the labels; it was a recipe that did not train it.
+- **2026-11-22, every layer, a plain classifier.** On 1,408 prompts from 287 sessions (429 `trivial`, 761 `standard`, 218 `hard`), laya's encoder was trained whole, with a new three-way classifier on the mean of its output in place of laya's question and decision head. Started at a learning rate of 3e-5 on all layers, the run falls to always answering `standard`, as on 2026-11-15. With two epochs on the classifier alone (1e-3), then three on every layer at 1e-5, the model learns its training prompts (94 to 99% right) and picks Opus's tier on 61.5% of the held-out ones.
+- **It learns the prompts by heart, not the judgement.** It does as well as a classifier on word and letter n-grams, 13 points below Haiku on the prompts both judged (60.8% against 74.6%), and finds a quarter of the `hard` prompts where Haiku finds five in six.
+- **More prompts will not close the gap.** The n-gram classifier, trained on about 140, 285, 565, 860 and 1,125 prompts, picks Opus's tier 56.5, 58.4, 60.9, 62.1 and 62.6% of the time: the last 260 prompts added half a point.
+- **Half of the labels are unsure.** Opus gave a confidence of 0.55 to 0.65 on 691 of the 1,224 prompts Haiku also judged, and Haiku agrees with it on 67% of those, against 89 to 95% where Opus's confidence is 0.75 or more. A small model trained on such labels learns their noise.
+- **What a local judge would have bought is time.** The prompt goes to Claude whoever judges it. In the decision logs Haiku takes 1.5 s to decide (median; 3 s at the 95th percentile) and laya 64 ms.
+
+The second run's script is not in this repository; `train_judge.py` still holds the first recipe.
+
+### Two judges without training
+
+On the same 1,408 prompts, two more candidates were scored with whole sessions held out. Neither is fine-tuned. Both use [vegaml](https://github.com/NandhaKishorM/vegaml) 0.18.0 or its reader, Qwen3.5-0.8B, vetted before install and run offline in their own venv (`~/.cache/pignon-vegaml`, not pignon's).
+
+| Judge | Picks Opus's tier | `hard` found | `hard` sent to trivial | Sent below Opus's tier |
+| --- | --- | --- | --- | --- |
+| a linear classifier on Qwen3.5-0.8B's internal states (`probe_qwen.py`) | 64.3% (61.7 to 66.7) | 62 of 218 | 11 of 218 | 20.8% |
+| vegaml as it ships, asked pignon's own tier criteria (`eval_vegaml.py`) | 17.5% | 217 of 218 | 0 of 218 | 0.2% |
+
+- **vegaml answers `hard` to almost everything**: 1,357 of 1,408 prompts, whatever the order of the options (`diag_order_bias.py`), while its own README example comes out right. Its probabilities hold little signal (`diag_signal.py`: an AUC of 0.70 for `hard`, 0.52 for `standard`), and with a bias per tier fitted on other sessions it picks Opus's tier 55.4% of the time, about always answering `standard`. No confidence bar lets it decide any share of prompts at Haiku's level.
+- **A frozen language model knows little more than the words.** The probe reads Qwen's states at layers 12, 18 and 24, averaged over the prompt and at the last token; the feature set, regularisation and weighting are chosen on another fold than the one scored. Every feature set lands between 59.7 and 64.6%. The bar set before the run was 66%; it missed it, 1.7 points above the n-gram classifier. Its probabilities are calibrated (ECE 0.05), and above a bar of about 0.87 it could decide 140 of the 1,224 prompts Haiku judged with the mixed judge level with Haiku (74.8%): about 0.16 s saved per prompt on average, not worth a 3 GB model in pignon.
+
+So the corpus has done its work: turn the `corpus` option off unless you have another use for the prompts. A trained encoder, a zero-shot decision engine and a frozen language model's states all stop at what counting words gives, below Haiku: the limit is the input and the labels, not the model. A local judge at Haiku's level would need an input that says more than the prompt alone (Haiku and Opus do not read the conversation either), or labels Opus is sure of. The next measurement is of Haiku itself, against what happened in each turn rather than against Opus's guess.
+
+```sh
+VPY=~/.cache/pignon-vegaml/bin/python; OUT=$CLAUDE_CONFIG_DIR/pignon/training
+$VPY training/eval_vegaml.py --out $OUT run --open     # live view in the terminal, HTML report at the end
+$VPY training/probe_qwen.py --out $OUT                 # the probe; `--limit 60` checks the mechanics
+python3 training/eval_vegaml.py run --fake             # the live view on a made-up judge, nothing to install
+```
 
 ## Limits
 
