@@ -4,7 +4,7 @@ A Claude Code mod that shifts to the right model for each prompt, the way a bike
 
 - **A small decider judges each prompt.** On the first model request of a turn, Haiku (low effort) answers how hard the task is, whether it needs exploring the codebase, and how sure it is. Bare acknowledgements ("yes", "go ahead", "vas-y") keep the current tier without asking anyone. Or the judge is [a model on your Mac](#a-local-decider): then the prompt goes to Claude only.
 - **Your session runs on the tier's model and effort.** Every main-loop request of the turn is sent with that tier's model and effort, tool steps included. Subagents keep their own settings.
-- **Switching is cache-aware.** Upgrades need confidence ≥ 0.5; downgrades need ≥ 0.85 (≥ 0.7 for the local model, whose probabilities are lower and calibrated) and a 2-prompt cooldown. Leaving the session's own model or effort is not a switch back, so a downgrade from it skips the cooldown. A hard prompt on a session at Opus/high counts as a downgrade: it lowers the effort to medium if it clears the downgrade bar. A change of model or of effort drops the prompt cache, so past 60k tokens of context a downgrade is refused, and past 100k an upgrade is too. When the cache is gone anyway, after a compaction or an idle gap longer than its lifetime, the guards and the cooldown are lifted for the next prompt (see [below](#when-the-cache-is-cold)).
+- **Switching is cache-aware.** Upgrades need confidence ≥ 0.5; downgrades need ≥ 0.85 (≥ 0.7 for the local model, whose probabilities are lower and calibrated) and a 2-prompt cooldown. Leaving the session's own model or effort is not a switch back, so a downgrade from it skips the cooldown. A hard prompt on a session at Opus/high counts as a downgrade: it lowers the effort to medium if it clears the downgrade bar. A change of model drops the prompt cache, so past 60k tokens of context a downgrade to another model is refused, and past 100k an upgrade is too. A change of effort alone keeps the cache and is not held (see [the measurement](#the-judges-against-what-the-turn-took)). When the cache is gone anyway, after a compaction or an idle gap longer than its lifetime, the guards and the cooldown are lifted for the next prompt (see [below](#when-the-cache-is-cold)).
 - **It says what routing saves.** When a turn ends, its requests, its duration and its cost at list price go on its decision, against what the session model would have charged, and `/pignon stats` sums them with the turns where the tier fell short (see [below](#what-routing-costs-and-saves)).
 
 | Tier | Model / effort | For |
@@ -21,6 +21,7 @@ pignon 0.1.5 is in a measurement phase. It routes, but nobody has yet checked it
 
 - **Shadow mode is the default and the place to be.** Decisions are shown and logged; nothing is switched.
 - **The judges are unproven.** Haiku's confidence is its own estimate. The local model's 0.7 downgrade bar is provisional, and its published accuracy could not be reproduced (see [Limits](#limits)).
+- **Training the local model on your prompts did not make it a judge.** Trained on 1,408 prompts labelled by Opus, it picks Opus's tier 61.5% of the time, against 74.6% for Haiku; see [What the training said](#what-the-training-said). Two untrained candidates did no better: vegaml (17.5%) and a classifier on a frozen Qwen3.5-0.8B (64.3%); see [Two judges without training](#two-judges-without-training). Nor did a classifier that reads the conversation, trained on another developer's sessions (57.0%), and giving a classifier trained on this corpus the conversation, or as much of the prompt as Haiku reads, changes nothing; see [A judge that reads the conversation](#a-judge-that-reads-the-conversation). Haiku is the judge to measure.
 - **The hybrid judge is simulated, not built.** The stats score it from laya's and Haiku's verdicts; see [The hybrid, simulated](#the-hybrid-simulated).
 
 ### Setting up a measurement
@@ -265,7 +266,7 @@ Set *Keep the prompts, to train a local judge* to `on` (the `corpus` option, in 
 
 - **What is kept.** The text of each judged prompt, up to 32,000 characters (its full length is noted), in its own file `$CLAUDE_CONFIG_DIR/pignon/corpus/<session>-<n>.json`. `session` and `n` are the keys of its line in the decision log, where the tiers, the judges' answers, the oracle's verdict, the turn's outcome and your mark are. A `/clear` starts a new `session`. Like the log, a session keeps its newest 3,000 prompts. Acknowledgements are not kept, nor prompts that were not routed (pignon off or pinned).
 - **Where it stays.** In a folder only you can enter, on this Mac; pignon sets its rights again before each prompt it keeps. Nothing reads it but you and a training run on this Mac; pignon sends it nowhere. A file older than 90 days is deleted at each session start, with the corpus on or off, as long as pignon is enabled; delete the folder to clear everything. Prompts hold whatever you typed or pasted, secrets included: mind the folder in backups and when sharing.
-- **How much it takes.** At about a cent per oracle label, a few hundred labelled prompts cost a few dollars and some weeks of ordinary work. A few hundred were not enough (see [below](#what-the-corpus-said)): training the whole model is the step left, and it is not worth trying before about a thousand. The judge is checked on prompts it was not trained on.
+- **How much it takes.** At about a cent per oracle label, a few hundred labelled prompts cost a few dollars and some weeks of ordinary work. A few hundred were not enough for a classifier on top of laya's model (see [What the corpus said](#what-the-corpus-said)), so the whole model was trained once the corpus held about a thousand, and checked on prompts it was not trained on: see [Training the judge](#training-the-judge).
 
 ### What the first measurement said
 
@@ -303,6 +304,145 @@ On 2026-11-07 the corpus of two config folders, one for work and one personal, h
 
 A judge of laya's speed now needs the whole model trained on the corpus, not a classifier on top of it; on a few hundred labels, half of them unsure, it would mostly learn them by heart. Until the corpus holds about a thousand, Haiku stays the judge.
 
+### Training the judge
+
+`training/train_judge.py` fine-tunes laya-conductor on the corpus and scores it against Haiku. It runs on this Mac with the Python of pignon's venv, which already holds laya-mlx and MLX from the daemon's hash-checked lock, and it writes only to `$CLAUDE_CONFIG_DIR/pignon/training/`, a folder only you can enter.
+
+```sh
+PY=~/.claude/pignon/venv/bin/python
+$PY training/train_judge.py gather --config-dir ~/.claude --config-dir ~/other/.claude-config
+$PY training/train_judge.py crossval   # five fine-tunes, calibration, scorecard: about 10 minutes on an M5 Pro
+$PY training/train_judge.py final      # only once the scorecard passes
+```
+
+- **gather** joins each kept prompt with Opus's verdict and keeps what the model reads at run time: the first 400 characters and the context size. It drops prompts Opus did not answer, follow-ups Opus told to keep their tier, exact duplicates and prompts under 20 characters, and prints how many each filter removed.
+- **crossval** deals whole sessions into five groups, so near-identical prompts of one session never sit on both sides. Each run trains on three groups, fits the temperature on the fourth and is scored on the fifth. Every prompt then gets one prediction from a model that never saw it. One more run leaves out the largest project. The scorecard asks for at least Haiku's agreement with Opus on the same prompts, at most 2% of hard prompts sent to the trivial tier, at most 10% sent below Opus's tier, a calibration error of at most 0.10, and at most 5 points lost on the unseen project. `report.json` holds the figures and no prompt text.
+- **final** trains on every prompt, then writes a checkpoint with its own `pins.json`. It reloads that checkpoint the way the daemon does (float16, hashes checked), compares it with the trained model and times it. Adopting it is a separate change: its hashes go into `daemon/pignon_decider/checkpoint.py`, and it runs in shadow mode first.
+
+The lower 22 of the encoder's 28 layers stay frozen: their output is computed once, and each run trains the top 6 layers and the decision head. Opus's confidence sets the target's weight (a 0.85 verdict pulls harder than a 0.45 one), and hard prompts, the rarest, weigh about three times a standard one. The question's wording stays the one laya-conductor was trained on, and a check at start-up stops the run if the training forward pass and laya's runtime disagree on a prompt. laya supports one temperature for a choice question, so calibration fits one. `--limit 60 --folds 3 --epochs 1` checks the mechanics in a minute; its scorecard means nothing.
+
+The trained weights stay on this Mac: a model fine-tuned on your prompts can repeat pieces of them.
+
+### What the training said
+
+Two runs, a week apart, on the corpus of two config folders, one for work and one personal. Both failed the scorecard, so no checkpoint was written and **Haiku stays the judge**. Every figure is from prompts the scored model was not trained on, with whole sessions held out.
+
+| Judge | Picks Opus's tier | `hard` found | `hard` sent to trivial | Sent below Opus's tier |
+| --- | --- | --- | --- | --- |
+| Haiku (on the 1,224 prompts it answered) | 74.6% | 170 of 204 | 2 of 204 | 7.2% |
+| a classifier on word and letter n-grams, not laya | 62.6% | 27 of 218 | 3 of 218 | 18.3% |
+| laya, every layer trained (2026-11-22) | 61.5% (58.9 to 64.0) | 52 of 218 | 13 of 218 | 19.9% |
+| always `standard` | 54.0% | 0 of 218 | 0 of 218 | 15.5% |
+| laya, top 6 layers trained with `train_judge.py` (2026-11-15, on 950 prompts) | 37.6% | | 19 of 154 | 25% |
+
+- **2026-11-15, `train_judge.py` as described above.** On 950 prompts from 181 sessions, the trained model picked Opus's tier 37.6% of the time, below the shipped checkpoint (39.5%) and always answering `standard` (52.9%). It never scored above 56% on its own training prompts. That looked like a model that cannot learn the labels; it was a recipe that did not train it.
+- **2026-11-22, every layer, a plain classifier.** On 1,408 prompts from 287 sessions (429 `trivial`, 761 `standard`, 218 `hard`), laya's encoder was trained whole, with a new three-way classifier on the mean of its output in place of laya's question and decision head. Started at a learning rate of 3e-5 on all layers, the run falls to always answering `standard`, as on 2026-11-15. With two epochs on the classifier alone (1e-3), then three on every layer at 1e-5, the model learns its training prompts (94 to 99% right) and picks Opus's tier on 61.5% of the held-out ones.
+- **It learns the prompts by heart, not the judgement.** It does as well as a classifier on word and letter n-grams, 13 points below Haiku on the prompts both judged (60.8% against 74.6%), and finds a quarter of the `hard` prompts where Haiku finds five in six.
+- **More prompts will not close the gap.** The n-gram classifier, trained on about 140, 285, 565, 860 and 1,125 prompts, picks Opus's tier 56.5, 58.4, 60.9, 62.1 and 62.6% of the time: the last 260 prompts added half a point.
+- **Half of the labels are unsure.** Opus gave a confidence of 0.55 to 0.65 on 691 of the 1,224 prompts Haiku also judged, and Haiku agrees with it on 67% of those, against 89 to 95% where Opus's confidence is 0.75 or more. A small model trained on such labels learns their noise.
+- **What a local judge would have bought is time.** The prompt goes to Claude whoever judges it. In the decision logs Haiku takes 1.5 s to decide (median; 3 s at the 95th percentile) and laya 64 ms.
+
+The second run's script is not in this repository; `train_judge.py` still holds the first recipe.
+
+### Two judges without training
+
+On the same 1,408 prompts, two more candidates were scored with whole sessions held out. Neither is fine-tuned. Both use [vegaml](https://github.com/NandhaKishorM/vegaml) 0.18.0 or its reader, Qwen3.5-0.8B, vetted before install and run offline in their own venv (`~/.cache/pignon-vegaml`, not pignon's).
+
+| Judge | Picks Opus's tier | `hard` found | `hard` sent to trivial | Sent below Opus's tier |
+| --- | --- | --- | --- | --- |
+| a linear classifier on Qwen3.5-0.8B's internal states (`probe_qwen.py`) | 64.3% (61.7 to 66.7) | 62 of 218 | 11 of 218 | 20.8% |
+| vegaml as it ships, asked pignon's own tier criteria (`eval_vegaml.py`) | 17.5% | 217 of 218 | 0 of 218 | 0.2% |
+
+- **vegaml answers `hard` to almost everything**: 1,357 of 1,408 prompts, whatever the order of the options (`diag_order_bias.py`), while its own README example comes out right. Its probabilities hold little signal (`diag_signal.py`: an AUC of 0.70 for `hard`, 0.52 for `standard`), and with a bias per tier fitted on other sessions it picks Opus's tier 55.4% of the time, about always answering `standard`. No confidence bar lets it decide any share of prompts at Haiku's level.
+- **A frozen language model knows little more than the words.** The probe reads Qwen's states at layers 12, 18 and 24, averaged over the prompt and at the last token; the feature set, regularisation and weighting are chosen on another fold than the one scored. Every feature set lands between 59.7 and 64.6%. The bar set before the run was 66%; it missed it, 1.7 points above the n-gram classifier. Its probabilities are calibrated (ECE 0.05), and above a bar of about 0.87 it could decide 140 of the 1,224 prompts Haiku judged with the mixed judge level with Haiku (74.8%): about 0.16 s saved per prompt on average, not worth a 3 GB model in pignon.
+
+So the corpus has done its work: turn the `corpus` option off unless you have another use for the prompts. A trained encoder, a zero-shot decision engine and a frozen language model's states all stop at what counting words gives, below Haiku: the limit is the input and the labels, not the model. A local judge at Haiku's level would need an input that says more than the prompt alone (Haiku and Opus do not read the conversation either), or labels Opus is sure of. Haiku itself is then measured against what happened in each turn rather than against Opus's guess: see [The judges against what the turn took](#the-judges-against-what-the-turn-took).
+
+```sh
+VPY=~/.cache/pignon-vegaml/bin/python; OUT=$CLAUDE_CONFIG_DIR/pignon/training
+$VPY training/eval_vegaml.py --out $OUT run --open     # live view in the terminal, HTML report at the end
+$VPY training/probe_qwen.py --out $OUT                 # the probe; `--limit 60` checks the mechanics
+python3 training/eval_vegaml.py run --fake             # the live view on a made-up judge, nothing to install
+```
+
+### A judge that reads the conversation
+
+Every judge above read the prompt alone. [System1Router's effort classifier](https://huggingface.co/Valkea/System1Router-effort) (a 32M encoder, 130 MB, MIT) reads the prompt and the conversation before it: files in play, tools used, the newest 3,000 characters. It was trained on 2,535 prompts of one developer's Claude Code and OpenCode sessions, labelled by Opus with the effort each turn needed, from `low` to `max`. Its three files were vetted at commit `9c9e326` and run offline with onnxruntime in their own venv (`~/.cache/pignon-s1r`, built from `training/s1r-requirements.lock`).
+
+`eval_s1r.py` finds each prompt of the corpus in the session transcripts by its text and time, replays what came before it into that model's context, and runs the model with the context and without. Of the 1,408 prompts, 1,260 were found and 1,014 had a conversation before them. A linear classifier on the model's five scores is then trained and scored as the probe above, whole sessions held out, against the same 66% bar.
+
+| Scores read | Picks Opus's tier | On the 1,014 with a context |
+| --- | --- | --- |
+| with the context | 54.8% | 53.2% |
+| the prompt alone | 53.8% | 52.3% |
+| both (the setting chosen on every fold) | 57.0% (54.4 to 59.6) | 56.2% |
+| always `standard` | 54.0% | |
+
+- **As it ships it tells little of Opus's tier.** It finds 14 of the 218 hard prompts and sends 13 to trivial. Its expected effort ranks a hard prompt above another 61% of the time with the context and 64% without. Its own answer, mapped beforehand (`low`: trivial, `medium`: standard, above: hard), picks Opus's tier 47.3% of the time. No confidence bar lets it decide any prompt at Haiku's level.
+- **This scores that model, not its recipe.** Its labels are efforts on another developer's work, mostly in English; 394 of this corpus's prompts gave it no context to read (246 open a session, 148 were not found in a transcript). The next run asks that question with this corpus's own labels.
+- **It takes 28 ms per prompt** on 4 CPU threads (median), context included.
+
+```sh
+SPY=~/.cache/pignon-s1r/bin/python
+$SPY training/eval_s1r.py --out $OUT --config-dir ~/.claude --config-dir ~/other/.claude-config   # `--limit 60` checks the mechanics
+```
+
+`ngram_context.py` then asks whether that context helps a judge trained on this corpus's own labels. It trains the n-gram classifier of [What the training said](#what-the-training-said) on the same folds with one more input each time, each against a bar set beforehand. First the n-grams of the context: 3 points more on the prompts that have a context.
+
+| N-grams of | All 1,408 | The 1,014 with a context |
+| --- | --- | --- |
+| the first 400 characters of the prompt | 62.6% | 62.1% |
+| the prompt and its context | 62.9% | 62.1% |
+| the context alone | 53.6% | 51.7% |
+| the first 4,000 characters of the prompt | 62.1% | 61.6% |
+| Haiku, where it judged | 74.6% | 75.9% |
+| always `standard` | 54.0% | 52.4% |
+
+- **The context adds nothing**: +0.0 points where there is one (-1.9 to +2.0, resampling whole sessions). Alone, it does no better than always answering `standard`.
+- **It could hardly have.** Opus labels each prompt from the input Haiku gets, the first 4,000 characters and the tier in force, without the conversation. A label made without the conversation is not predicted better with it. Against Opus's labels, what a local judge lacks is not the conversation.
+- **Reading as much of the prompt as Haiku does adds nothing either.** The local model reads 400 characters and Haiku 4,000; 356 of the 1,408 prompts are longer than 400. The same classifier on the first 4,000 characters picks Opus's tier 62.1% of the time, 0.4 point less (-1.6 to +0.7), against a bar of 2 points more set beforehand; on the 356 long prompts, 63.8% against 65.4%. With tiers weighted evenly the longer text does help (59.7% against 54.7%), but that classifier stays below the plain one on 400 characters. Haiku itself is at 69.3% on those long prompts.
+- **The tier in force cannot help**: Haiku and Opus are given it, but it is `none` on every line of a shadow-mode log.
+- **So against Opus's labels the local judge has no input left to try.** The prompt alone, more of it, and the conversation all stop near 62%.
+
+```sh
+$SPY training/ngram_context.py --out $OUT --config-dir ~/.claude --config-dir ~/other/.claude-config
+```
+
+### The judges against what the turn took
+
+Agreement with Opus scores a judge against another judge's reading of the prompt. `score_outcomes.py` leaves that aside and scores Haiku, Opus and laya alike against what the decision log kept of each turn, with the two outcomes `/pignon stats` flags: **heavy** (8 or more requests) and **light** (2 requests or fewer, under 1,500 output tokens, within a minute). It reads the logs of both config folders, 2,429 turns that ended with an answer, and compares judges only on the turns all of them gave a tier for.
+
+| Judge (1,744 turns, 23.3% of them heavy) | Sent to trivial / standard / hard | Heavy among its trivial / standard / hard | Light among its hard | Ranks a heavy turn above another (AUC) |
+| --- | --- | --- | --- | --- |
+| Haiku | 23.1% / 54.2% / 22.6% | 5.0% / 26.6% / 33.9% | 15.2% | 0.644 (0.613 to 0.673) |
+| Opus | 23.9% / 60.4% / 15.7% | 4.8% / 25.5% / 42.9% | 8.1% | 0.670 (0.642 to 0.695) |
+
+- **On the costly mistake, Haiku does as well as Opus.** 20 of Haiku's 403 trivial verdicts ran heavy (5.0%), and 20 of Opus's 417 (4.8%). Both send about a quarter of the turns to trivial.
+- **Opus is the better judge of `hard`.** It says it less often and is right more often, which is where its small lead in ranking comes from (0.026 of AUC, 0.009 to 0.043). Where the two differ (420 turns), the outcome sides with Opus on 116, with Haiku on 79 and with neither on 225. A wrong `hard` costs money, not quality.
+- **laya's tiers say nothing of the turn.** On the 1,188 turns it also answered, 26.5% of its trivial verdicts ran heavy, more than the 23.6% of all turns, and its ranking is below chance (0.449, against 0.652 for Haiku and 0.665 for Opus).
+- **No judge sees much.** A third to two fifths of `hard` verdicts ran heavy, and prompt length alone ranks nothing (0.49). How much work a prompt takes is only partly in the prompt.
+- **What this cannot say.** In shadow mode every turn ran on the session's model, Opus for most. An outcome tells how much work the task was on that model, not whether Haiku at low effort would have done it. Only live mode shows that.
+
+The same script then replays Haiku's verdicts through live mode's two bars on the 1,798 of those turns that ran on Opus ($706 at list price). It leaves out the cooldown and the [cold-cache](#when-the-cache-is-cold) exceptions.
+
+| Verdicts moved down | Confidence bar | Cache guard | Prompts moved | Of them heavy | Share of the spend they carry |
+| --- | --- | --- | --- | --- | --- |
+| trivial (today's rules) | 0.85 | on | 14 (0.8%) | 1 | 0.4% |
+| trivial | none | on | 71 (3.9%) | 5 | 2.3% |
+| trivial and standard | 0.70 | on | 85 (4.7%) | 10 | 4.0% |
+| trivial | 0.85 | off | 79 (4.4%) | 2 | 1.4% |
+| trivial | 0.70 | off | 259 (14.4%) | 12 | 6.0% |
+
+- **As it is set, live mode would move almost nothing**: 14 prompts of 1,798, carrying 0.4% of the spend, of which a downgrade saves only a part.
+- **The cache guard is the tighter of the two bars.** Three prompts in four arrive with more than 60,000 tokens of context (24.4% are within it). The guard is there for a reason: a change of model pays for all of the context again, twice if the next prompt moves back.
+- **Haiku's confidence rarely reaches 0.85**: on 86 of its 616 trivial verdicts, and on none of its standard ones, so a session on Opus is never moved to standard. Below 0.70, 9% of its trivial verdicts ran heavy; from 0.70 up, 4.5%.
+- **So the saving is bounded by when prompts arrive, not by the judge.** With the guard on and no confidence bar at all, trivial verdicts carry 2.3% of the spend.
+- **The guard was wrong about effort.** It treated a change of effort like a change of model. In Claude Code a change of effort keeps the cache: on the transcripts of both config folders (`training/effort_cache.py`, Claude Code 2.1.318 to 2.1.332, all on Opus 5.5), the 11 requests that followed a change of effort read 99% of their prompt from the cache (median; the lowest 63%, a prompt with 20,000 new tokens), like the 16,417 that followed no change; the 6 that followed a change of model read 15 to 29%, but for one. The API's [per-message effort](https://platform.claude.com/docs/en/build-with-claude/effort-per-message) is made for this, and System1Router measured the same on Sonnet 5.5 and Opus 5.5, for `/effort` and for a mod's `turn.step`. Those 11 changes were made with `/effort`. pignon's own way, a rewrite of the request in `turn.step`, was measured apart with `training/effort_probe.sh` on Claude Code 2.1.332 and Opus 5.5, the session's effort left at medium: the request after medium to low read 53,727 of its 53,749 prompt tokens from the cache, and the one after low to high 53,763 of 53,785; the transcript confirms each request carried the new level. `hooks/policy.ts` no longer holds a move that changes the effort alone. Every tier names its own model, so today that is one move: a hard prompt on a session at Opus/high, lowered to medium.
+
+```sh
+python3 training/score_outcomes.py --config-dir ~/.claude --config-dir ~/other/.claude-config
+```
+
 ## Limits
 
 - Each new prompt waits for one decision before the turn starts: a Haiku call (5 s timeout) or the local model (about 10 ms, 1.5 s timeout). On failure the current model stays.
@@ -321,4 +461,4 @@ A judge of laya's speed now needs the whole model trained on the corpus, not a c
 
 ## Tests
 
-`claude plugin test plugins/pignon` runs the mod's tests against a mocked engine. The daemon's own tests are standard-library `unittest` (`cd daemon && python3 -m unittest discover -s tests -t .`); the opt-in smoke test against the real model is described at the top of `daemon/tests/test_smoke_mlx.py`. The mod has been started in a live session (setup and the daemon launch worked), but its routing decisions on real prompts have not been reviewed yet.
+`claude plugin test plugins/pignon` runs the mod's tests against a mocked engine. The daemon's own tests are standard-library `unittest` (`cd daemon && python3 -m unittest discover -s tests -t .`); the opt-in smoke test against the real model is described at the top of `daemon/tests/test_smoke_mlx.py`. The training data side has its own (`cd training && python3 -m unittest discover -s tests -t .`), also standard-library only. The mod has been started in a live session (setup and the daemon launch worked), but its routing decisions on real prompts have not been reviewed yet.
