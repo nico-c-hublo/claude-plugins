@@ -63,8 +63,9 @@ export const LOCAL_PROMPT_CHARS = 400
 export const THRESHOLDS = {
   minPromptsBetweenSwitches: 2,
   /**
-   * Past this much context, a downgrade is refused: a change of model or of
-   * effort invalidates the cached messages, a full miss on all of the context.
+   * Past this much context, a downgrade to another model is refused: a change
+   * of model invalidates the cached messages, a full miss on all of the context.
+   * A change of effort alone keeps them (see `decide`), so it is not held.
    */
   cacheGuardTokens: 60_000,
   /** The same for an upgrade, which quality justifies more readily. */
@@ -108,9 +109,12 @@ export type PolicyOutput = { target: string | null; reason: string }
  *
  * Upgrades are quality-driven: confidence gates them, and a higher cache
  * guard. Every other move must also clear the cooldown and the cache guard.
- * A change of model or of effort alone both miss the cache, so both are guarded,
- * unless the cache is cold already. Fail-open: a missing or unusable signal
- * keeps what runs.
+ * A change of model misses the cache, so it is guarded unless the cache is
+ * cold already. A change of effort alone is not: Claude Code sends it as a
+ * per-message effort, which leaves the cached prefix as it was (measured on
+ * Opus 5.5 with `/effort` and with a `turn.step` rewrite: training/effort_cache.py,
+ * training/effort_probe.sh). Fail-open: a missing or unusable signal keeps
+ * what runs.
  */
 export function decide(input: PolicyInput): PolicyOutput {
   const { decision, current } = input
@@ -139,7 +143,7 @@ export function decide(input: PolicyInput): PolicyOutput {
     if (decision.confidence < bar.minUpgrade) {
       return { target: null, reason: `confidence ${decision.confidence.toFixed(2)} < upgrade threshold` }
     }
-    if (!isCold && input.contextTokens > THRESHOLDS.upgradeGuardTokens) return cacheProtected(input.contextTokens)
+    if (!isCold && !isSameModel && input.contextTokens > THRESHOLDS.upgradeGuardTokens) return cacheProtected(input.contextTokens)
 
     return { target: target.id, reason: `upgrade ${label}${tag}` }
   }
@@ -153,7 +157,7 @@ export function decide(input: PolicyInput): PolicyOutput {
   if (!isCold && current !== null && input.promptsSinceSwitch < THRESHOLDS.minPromptsBetweenSwitches) {
     return { target: null, reason: `cooldown: ${input.promptsSinceSwitch} prompt(s) since last switch` }
   }
-  if (!isCold && input.contextTokens > THRESHOLDS.cacheGuardTokens) return cacheProtected(input.contextTokens)
+  if (!isCold && !isSameModel && input.contextTokens > THRESHOLDS.cacheGuardTokens) return cacheProtected(input.contextTokens)
 
   return { target: target.id, reason: `${isSameModel ? 'effort' : 'downgrade'} ${label}${tag}` }
 }

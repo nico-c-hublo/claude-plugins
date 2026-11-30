@@ -52,11 +52,13 @@ describe('policy', () => {
     expect(out.reason).toContain('cache protected')
   })
 
-  test('an effort change alone is a cache miss too, so the guard holds it', async () => {
+  test('an effort change alone keeps the cache, so the guard does not hold it', async () => {
     const hard = { tier: 'hard', explore: true, confidence: 0.95 }
     const settings = { ...base, sessionEffort: 'xhigh' as const, decision: hard }
 
-    expect(decide({ ...settings, contextTokens: 120_000 }).reason).toContain('cache protected')
+    const past = decide({ ...settings, contextTokens: 120_000 })
+    expect(past.target).toBe('hard')
+    expect(past.reason).toContain('effort')
     expect(decide({ ...settings, contextTokens: 10_000 }).target).toBe('hard')
   })
 
@@ -70,14 +72,15 @@ describe('policy', () => {
     expect(decide({ ...base, sessionEffort: 'medium', decision: hard(0.9) }).reason).toBe('already on target')
   })
 
-  test("lowering Opus's effort is held by the downgrade's cache guard, at 60k, not the upgrade's", async () => {
-    const hard = { tier: 'hard', explore: true, confidence: 0.95 }
+  test("lowering Opus's effort goes through past the cache guard, and still needs the downgrade's confidence", async () => {
+    const hard = (confidence: number) => ({ tier: 'hard', explore: true, confidence })
 
-    expect(decide({ ...base, contextTokens: 50_000, decision: hard }).target).toBe('hard')
-    const warm = decide({ ...base, contextTokens: 70_000, decision: hard })
-    expect(warm.target).toBe(null)
-    expect(warm.reason).toContain('cache protected')
-    const cold = decide({ ...base, contextTokens: 70_000, decision: hard, isCacheCold: true })
+    expect(decide({ ...base, contextTokens: 50_000, decision: hard(0.95) }).target).toBe('hard')
+    const warm = decide({ ...base, contextTokens: 70_000, decision: hard(0.95) })
+    expect(warm.target).toBe('hard')
+    expect(warm.reason).not.toContain('cache')
+    expect(decide({ ...base, contextTokens: 70_000, decision: hard(0.6) }).target).toBe(null)
+    const cold = decide({ ...base, contextTokens: 70_000, decision: hard(0.95), isCacheCold: true })
     expect(cold.target).toBe('hard')
     expect(cold.reason).toContain('cache cold')
   })
