@@ -50,10 +50,10 @@ def write_private(path, text):
     os.replace(temporary, path)
 
 
-def local_input(text):
+def local_input(text, limit=LOCAL_PROMPT_CHARS):
     """The part of a prompt the local model is given, cut as JavaScript's slice cuts it."""
-    units = text.encode("utf-16-le", "surrogatepass")[: 2 * LOCAL_PROMPT_CHARS]
-    return units.decode("utf-16-le", "surrogatepass")[:LOCAL_PROMPT_CHARS]
+    units = text.encode("utf-16-le", "surrogatepass")[: 2 * limit]
+    return units.decode("utf-16-le", "surrogatepass")[:limit]
 
 
 def read_log(folder):
