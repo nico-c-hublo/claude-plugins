@@ -11,7 +11,7 @@ For each command, newest first:
 
 While a command runs, its card shows a spinner in place of the output.
 
-Only the newest command is open; the others fold to one row each, in columns: status, time, the subagent's type (`⑂ Explore`), the description, then `exit N` when it failed and `▲ DELETE` (or `FORCE`, `REWRITE`, `DISCARD`, `MERGE`) when it deletes or rewrites something. Press a row to open or fold it. The line at the top (how many commands, how many running) stays put while the cards scroll under it. When you open a subagent's transcript from `/tasks`, the pane follows it and shows that agent's commands only.
+Only the newest command is open; the others fold to one row each, in columns: status, time, the subagent's type (`⑂ Explore`), the description, then `exit N` when it failed and `▲ DELETE` (or `FORCE`, `REWRITE`, `DISCARD`, `MERGE`) when it deletes or rewrites something. Press a row to open or fold it. Press its `⑂` tag to open that subagent's conversation in the main view, as `/tasks` does; if Claude Code cannot open it (the agent is gone from the tasks list), a toast says why. The line at the top (how many commands, how many running) stays put while the cards scroll under it. When a subagent's conversation is in the main view, the pane follows it and shows that agent's commands only. Your next prompt then goes to that subagent: **Back to main**, at the top of the pane, switches back to the main conversation.
 
 **In the transcript**, under each Bash row, the mod adds `▲ DELETE` (or the other words above) when the command deletes or rewrites something, and Haiku's one-line summary of the whole command, marked `✦`, once it is back. A safe command that Haiku did not explain gets no extra line. Claude Code folds a run of tool calls into one line (`Listed 1 directory, ran 2 shell commands`). The mod unfolds such a run when one of its Bash calls has a mark, so the mark shows. That unfolds the whole run, with its other calls and their output. A run of safe, plain commands stays folded. Point at a Bash row and its card in the pane lights up, and the other way round.
 
@@ -19,7 +19,7 @@ Output arrives when the command ends: Claude Code gives a mod no stream of a run
 
 ## Use
 
-The pane opens when a session starts, docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise. `/bash-lens` opens it again after you close it. `Ctrl+X Tab` moves the keyboard to it; the arrows scroll; `Esc` gives the keyboard back. While it has the keyboard, the open card nearest the top answers `c` (copy the command), `o` (full output, or back to the last lines) and `x` (collapse); its buttons show their keys (`c: Copy command`). Copying says whether it worked.
+The pane opens when a session starts, docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise. `/bash-lens` opens it again after you close it. `Ctrl+X Tab` moves the keyboard to it; the arrows scroll; `Esc` gives the keyboard back. While it has the keyboard, the open card nearest the top answers `c` (copy the command), `o` (full output, or back to the last lines) and `x` (collapse); its buttons show their keys (`c: Copy command`). In a subagent's view, `b` goes back to the main conversation. Copying says whether it worked.
 
 ## Options
 
