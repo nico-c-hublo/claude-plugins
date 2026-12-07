@@ -21,6 +21,7 @@ const PANE = {
 const setUp = (on: On, result: (command: string) => object, reply?: string) => {
   const clock = mock.clock(on, { now: 1_000 })
   const asked: string[] = []
+  const ids: string[] = []
   on('command.register', () => ({ value: { command: 'bash-lens' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -29,8 +30,11 @@ const setUp = (on: On, result: (command: string) => object, reply?: string) => {
     asked.push((e as { prompt: string }).prompt)
     return { value: (reply === undefined ? { isAnswered: false, reason: 'aborted' } : { isAnswered: true, text: reply }) as never }
   })
-  on('tool.call', (_, e) => result((e as { command: string }).command) as never)
-  return { clock, asked }
+  on('tool.call', (_, e) => {
+    ids.push((e as { tool_use_id: string }).tool_use_id)
+    return result((e as { command: string }).command) as never
+  })
+  return { clock, asked, ids }
 }
 
 test('a finished command shows its description, each line explained, and its output', async ($, on) => {
@@ -216,3 +220,83 @@ test('a wide pane wraps a long line of code in its column rather than cutting it
   expect(await ui.find({ type: 'Code', text: /^&& ls$/ })).toBeTruthy()
   await ui.unmount()
 })
+
+const SURFACES = ['terminal', 'desktop'] as const
+
+// The ToolUse row the engine draws for a Bash call, as the transcript asks for it.
+const toolRow = (id: string, command: string, tool = 'Bash') => ({
+  plugin: 'bash-lens',
+  component: 'ToolUse',
+  requestId: id,
+  props: { tool_use_id: id, tool, input: { command }, isRunning: false, isErrored: false, isInterrupted: false },
+}) as const
+
+// Every hover group named in a drawn tree.
+type Drawn = { hover?: { scope?: string }; children?: unknown[] }
+const scopes = (node: unknown): string[] => {
+  if (typeof node !== 'object' || node === null) return []
+  const { hover, children = [] } = node as Drawn
+  return [...(hover?.scope ? [hover.scope] : []), ...children.flatMap(scopes)]
+}
+
+for (const surface of SURFACES) {
+  test(`${surface}: the transcript's Bash row keeps its row and adds what it deletes and Haiku's summary`, async ($, on) => {
+    const { clock, ids } = setUp(on, ok, '0: count the TODOs under src\n1: enter the folder')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: `rm -rf dist && ${TODOS}`, description: 'Clean, then count' })
+    await clock.settle()
+    const [id] = ids
+
+    const row = await $.ui.mount({ ...toolRow(id!, `rm -rf dist && ${TODOS}`), surface })
+    expect(await row.find({ type: 'Text', text: /^▲ DELETE$/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /^✦ count the TODOs under src$/ })).toBeTruthy()
+    // The row and the call's card in the pane share one hover group.
+    expect((await row.drawn()) as Drawn).toMatchObject({ hover: { scope: `bash-lens:${id}` } })
+    await row.unmount()
+
+    const pane = await $.ui.mount({ ...PANE, surface })
+    expect(scopes(await pane.drawn())).toEqual([`bash-lens:${id}`])
+    await pane.unmount()
+  })
+
+  test(`${surface}: a safe, simple command adds nothing under its row, and other tools are left alone`, async ($, on) => {
+    const { ids } = setUp(on, ok)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+    const [id] = ids
+
+    const row = await $.ui.mount({ ...toolRow(id!, 'ls'), surface })
+    expect(await row.find({ type: 'Text', text: /▲|✦/ })).toBeFalsy()
+    await row.unmount()
+
+    const read = await $.ui.mount({ ...toolRow('t9', 'rm -rf /', 'Read'), surface })
+    expect(await read.find({ type: 'Text', text: /▲/ })).toBeFalsy()
+    await read.unmount()
+  })
+
+  test(`${surface}: a running command shows a spinner, and the list scrolls under its summary`, async ($, on) => {
+    let finish = () => {}
+    const { clock } = setUp(on, () => new Promise(resolve => (finish = () => resolve(ok()))))
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const running = $.tool.call({ tool: 'Bash', command: 'sleep 5', description: 'Wait' })
+    await clock.settle()
+
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ text: /^Running: its output shows here when it ends\./ })).toBeTruthy()
+    // The terminal draws the spinner and the scroller; a surface without them draws the label,
+    // and scrolls the pane its own way.
+    if (surface === 'terminal') {
+      const spinner = await ui.find({ type: 'Progress' })
+      expect(spinner?.props).toMatchObject({ label: 'Running: its output shows here when it ends.' })
+      expect((spinner?.props as { value?: number }).value).toBeUndefined()
+      const scrollers = (await ui.findAll({ type: 'Box' })).filter(b => (b.props as { overflowY?: string }).overflowY === 'scroll')
+      expect(scrollers).toHaveLength(1)
+      expect(scrollers[0]!.text).toMatch(/Wait/)
+      expect(scrollers[0]!.text).not.toMatch(/newest first/)
+    }
+    await ui.unmount()
+
+    finish()
+    await running
+  })
+}

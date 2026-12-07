@@ -1,4 +1,4 @@
-import { atom, read, update } from 'claude-code'
+import { atom, memberOf, read, update } from 'claude-code'
 import type { Register, RenderChildren } from 'claude-code'
 
 import type { BashCall, CallStatus } from '../types'
@@ -20,6 +20,10 @@ const toggled = atom({ plugin: 'bash-lens', key: 'toggled' } as const, [])
 const full = atom({ plugin: 'bash-lens', key: 'full' } as const, [])
 const agents = atom({ plugin: 'bash-lens', key: 'agents' } as const, {})
 const tick = atom({ plugin: 'bash-lens', key: 'tick' } as const, 0)
+const summaries = atom({ plugin: 'bash-lens', key: 'summaries' } as const, '')
+
+// A call's card in the pane and its row in the transcript light together under the pointer.
+const scope = (id: string) => `bash-lens:${id}`.slice(0, 64)
 
 const tail = (text: string, max = KEEP_OUTPUT) => (text.length > max ? text.slice(text.length - max) : text)
 
@@ -66,12 +70,12 @@ export const register: Register = (on, options) => {
   // Each call's breakdown, read once rather than on every redraw of the pane (a tick a second
   // while something runs). It starts over on a reload, as the module's variables do.
   const parsed = new Map<string, { command: string; steps: Step[]; rows: Row[] | null; danger: string | null }>()
-  const analysis = (call: BashCall) => {
-    const known = parsed.get(call.id)
-    if (known && known.command === call.command) return known
-    const steps = explainScript(call.command)
-    const fresh = { command: call.command, steps, rows: annotate(call.command), danger: danger(steps) }
-    parsed.set(call.id, fresh)
+  const analysis = (id: string, command: string) => {
+    const known = parsed.get(id)
+    if (known && known.command === command) return known
+    const steps = explainScript(command)
+    const fresh = { command, steps, rows: annotate(command), danger: danger(steps) }
+    parsed.set(id, fresh)
     return fresh
   }
 
@@ -109,6 +113,38 @@ export const register: Register = (on, options) => {
     await $.ui.open({ id: PANE, title: TITLE })
     return { text: 'Bash pane opened. Ctrl+X Tab moves the focus to it, the arrows scroll it.' }
   })
+
+  // Under each Bash row of the transcript, the engine's row kept: what it deletes or rewrites, and
+  // Haiku's line for the whole command once it is back. Under the pointer, the row and the call's
+  // card in the pane light together.
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    if (e.props.tool !== 'Bash') return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    const row = await next(e)
+    const command = (e.props.input as { command?: unknown } | undefined)?.command
+    const flag = typeof command === 'string' ? analysis(e.props.tool_use_id, command).danger : null
+    const summary = await read($, memberOf(summaries, e))
+    const group = scope(e.props.tool_use_id)
+    return (
+      <Box flexDirection="column" hover={{ scope: group }}>
+        {row}
+        {(flag !== null || summary !== '') && (
+          <Box paddingLeft={2} flexDirection="row" gap={1}>
+            {flag !== null && (
+              <Text color="error" bold>
+                {`▲ ${flag}`}
+              </Text>
+            )}
+            {summary !== '' && (
+              <Text dimColor wrap="truncate-end" hover={{ scope: group, dimColor: false }}>
+                {`✦ ${summary}`}
+              </Text>
+            )}
+          </Box>
+        )}
+      </Box>
+    )
+  }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const id = e.tool_use_id
@@ -151,7 +187,8 @@ export const register: Register = (on, options) => {
               })
               if (!reply.isAnswered) return
               // Unnumbered or off the lines: the glossary stays.
-              const ai = parse(reply.text, lines(e.command).length)
+              const { summary, lines: ai } = parse(reply.text, lines(e.command).length)
+              if (summary !== null) await update($, memberOf(summaries, { requestId: id }), () => summary)
               if (Object.keys(ai).length > 0) await update($, calls, patching(id, () => ({ ai })))
             })().catch(() => undefined)
           })
@@ -212,7 +249,7 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Code } = $.ui.resolve(e)
+    const { Box, Text, Button, Code, Progress } = $.ui.resolve(e)
     const all = await read($, calls)
     const flipped = await read($, toggled)
     const fullIds = await read($, full)
@@ -359,7 +396,7 @@ export const register: Register = (on, options) => {
       // Only a subagent's command is tagged: Claude's own are the default. The type alone here,
       // its task in the open card.
       const agentType = call.agentId ? (labels[call.agentId] ?? 'subagent').split(': ')[0]! : null
-      const flag = analysis(call).danger
+      const flag = analysis(call.id, call.command).danger
       return (
         <Button key={`head-${call.id}`} plain label={`${title} · ${time}`} onPress={() => toggle(call.id)}>
           <Box flexDirection="row" gap={1}>
@@ -398,7 +435,7 @@ export const register: Register = (on, options) => {
       if (call.status === 'running')
         return [
           <Box marginTop={1}>
-            <Text dimColor>Running: its output shows here when it ends.</Text>
+            <Progress label="Running: its output shows here when it ends." color={TONE.running} />
           </Box>,
         ]
       if (call.status === 'denied') return []
@@ -439,12 +476,12 @@ export const register: Register = (on, options) => {
       // Folded: the header alone, its icon under the open card's (border and padding).
       if (!isOpen) {
         return (
-          <Box flexDirection="column" paddingLeft={1}>
+          <Box flexDirection="column" paddingLeft={1} hover={{ scope: scope(call.id), backgroundColor: 'subtle' }}>
             {header(call)}
           </Box>
         )
       }
-      const { steps: breakdown, rows } = analysis(call)
+      const { steps: breakdown, rows } = analysis(call.id, call.command)
       const isSimple = countSteps(breakdown) === 1 && breakdown[0]!.notes.length === 0
       // The fallback: the code, then its steps apart, joined in words.
       const apart = (
@@ -461,7 +498,13 @@ export const register: Register = (on, options) => {
         </Box>
       )
       return (
-        <Box flexDirection="column" borderStyle="round" borderColor={TONE[call.status]} paddingX={1}>
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={TONE[call.status]}
+          paddingX={1}
+          hover={{ scope: scope(call.id), borderColor: 'claude' }}
+        >
           {header(call)}
           {call.agentId !== null && (
             <Text color="suggestion" wrap="truncate-end">{`⑂ ${labels[call.agentId] ?? 'subagent'}`}</Text>
@@ -484,6 +527,7 @@ export const register: Register = (on, options) => {
     }
 
     const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
+    // The summary stays on top; the cards scroll under it.
     return (
       <Box flexDirection="column" width={width}>
         <Text dimColor wrap="truncate-end">
@@ -493,7 +537,11 @@ export const register: Register = (on, options) => {
               : 'No shell commands yet. They show here as Claude and its subagents run them.'
             : `${list.length} command${list.length === 1 ? '' : 's'} · ${who}${running > 0 ? ` · ${running} running` : ''} · newest first`}
         </Text>
-        {list.map(card)}
+        {list.length > 0 && (
+          <Box flexDirection="column" overflowY="scroll">
+            {list.map(card)}
+          </Box>
+        )}
       </Box>
     )
   })

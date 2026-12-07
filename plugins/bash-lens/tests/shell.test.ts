@@ -179,8 +179,11 @@ test('commands agents commonly run are annotated, not left to the fallback', asy
 })
 
 test("parse reads Haiku's numbered lines, 0-based, and drops the rest", () => {
-  expect(parse('1: a\nbruit\n3) c\n9: hors bornes', 3)).toEqual({ 0: 'a', 2: 'c' })
-  expect(parse('0: none\n2. b', 3)).toEqual({ 1: 'b' })
+  expect(parse('1: a\nbruit\n3) c\n9: hors bornes', 3)).toEqual({ summary: null, lines: { 0: 'a', 2: 'c' } })
+})
+
+test("parse reads Haiku's line 0 as the whole command's summary", () => {
+  expect(parse('0: count the TODOs\n2. b\n0: again', 3)).toEqual({ summary: 'count the TODOs', lines: { 1: 'b' } })
 })
 
 test('prompt numbers the laid-out lines from 1, at most 40', () => {
