@@ -243,7 +243,8 @@ export const register: Register = (on, options) => {
 
     const header = (call: BashCall) => {
       const end = call.endedAt ?? now
-      const who = call.agentId ? (labels[call.agentId] ?? 'subagent') : 'main'
+      // Only a subagent's command is tagged: Claude's own are the default.
+      const who = call.agentId ? `⑂ ${labels[call.agentId] ?? 'subagent'} · ` : ''
       return (
         <Button key={`head-${call.id}`} plain onPress={() => toggle(call.id)}>
           <Text wrap="truncate-end">
@@ -253,7 +254,8 @@ export const register: Register = (on, options) => {
             <Text bold>{call.description || call.command.split('\n')[0]}</Text>
             <Text dimColor>
               {'  '}
-              {who} · {elapsed(end - call.startedAt)}
+              {who}
+              {elapsed(end - call.startedAt)}
               {call.exitCode !== null ? ` · exit ${call.exitCode}` : ''}
             </Text>
           </Text>

@@ -4,7 +4,7 @@ A live pane beside the transcript that shows every shell command Claude and its 
 
 For each command, newest first:
 
-- **What it is for**: the agent's own description, who ran it (`main`, or the subagent's type and task), how long it took, and its exit code.
+- **What it is for**: the agent's own description, which subagent ran it (`⑂` with its type and task; Claude's own commands carry no tag), how long it took, and its exit code.
 - **The command, laid out to read**: syntax-highlighted, one command per line, with `&&`, `||` and `|` at the start of the line they join, and loop bodies indented.
 - **Steps**: each command it is made of, in order, explained in plain words. Flags are spelled out (`-rn` becomes "-r: in folders, recursively; -n: show line numbers"), redirections too (`2>/dev/null`: discard errors), and so is how each step joins the next ("only if that succeeded", "its output is piped into"). Nested scripts are explained one level deeper: `$(...)`, backticks, `( ... )`, `bash -c '...'`, `xargs CMD`, `find -exec CMD`, `timeout` / `env` / `sudo` wrappers. Words that delete or rewrite (`rm`, `git reset --hard`, `push --force`) are in capitals.
 - **Explained by Haiku** (optional): for commands of three steps or more, or with a nested script, Haiku writes one line per step on what it does and why it matters. It arrives a moment after the command starts and never delays it.

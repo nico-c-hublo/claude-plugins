@@ -67,13 +67,14 @@ test('older commands fold to one line, and open on a press', async ($, on) => {
   await ui.unmount()
 })
 
-test("a subagent's command is labelled, and its transcript in view shows only its own", async ($, on) => {
+test("Claude's own command carries no agent tag, and a subagent's transcript in view shows only its commands", async ($, on) => {
   setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Bash', command: 'ls', description: 'From main' })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /main ·/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^\s*0\.0s$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /⑂/ })).toBeFalsy()
   await ui.unmount()
 
   const agentView = await $.ui.mount({ ...PANE, props: { ...PANE.props, view: { agentId: 'ag1' } }, surface: 'terminal' })
