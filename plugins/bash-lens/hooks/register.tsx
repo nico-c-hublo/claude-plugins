@@ -41,8 +41,10 @@ const TONE: Record<CallStatus, string> = { running: 'warning', ok: 'success', er
 const LEAD: Partial<Record<Joiner, string>> = { or: 'if that failed: ', background: 'in the background, at once: ' }
 // A nested step has no code line of its own: its operator goes before its text.
 const OP: Record<Joiner, string> = { first: '', and: '&& ', or: '|| ', then: '', pipe: '| ', background: '& ' }
-// From this many columns the explanation sits beside the code rather than under it.
-const WIDE = 100
+// The explanation sits beside the code when it keeps at least this many columns there, the code
+// having taken its longest line, up to CODE_SHARE of the card; under the code otherwise.
+const MIN_TEXT = 30
+const CODE_SHARE = 0.55
 // Between the code and what it does, when they sit side by side.
 const GAP = 2
 
@@ -344,15 +346,15 @@ export const register: Register = (on, options) => {
         ...nestedRows(s.nested, pad + 2),
       ])
 
-    // The laid-out command, each line with what it does: beside it when the pane is wide, under it
-    // otherwise. Lines that run nothing (do, done, a heredoc body) stay together as one block. Code
+    // The laid-out command, each line with what it does: beside it where the text keeps MIN_TEXT
+    // columns, under it otherwise. Lines that run nothing (do, done, a heredoc body) stay together as one block. Code
     // is never cut: a line wider than its column goes on under itself, in the column, broken at a
     // space or after a slash.
     const annotated = (rows: Row[], ai: BashCall['ai']) => {
-      const isWide = e.props.bodyColumns >= WIDE
       // The card's border and padding take four columns, the gap between code and text two.
-      const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)), Math.floor((width - 4 - GAP) * 0.55))
       const fullWidth = width - 4
+      const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)), Math.floor((fullWidth - GAP) * CODE_SHARE))
+      const isWide = fullWidth - GAP - codeWidth >= MIN_TEXT
       const out: RenderChildren[] = []
       let bare: string[] = []
       const flush = () => {
