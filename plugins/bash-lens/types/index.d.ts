@@ -37,6 +37,10 @@ declare module 'claude-code' {
       agents: Record<string, string>
       // Bumped every second while a call runs, so elapsed times move.
       tick: number
+      // Haiku's one-line summary of a call, by tool_use_id, shown under its row in the
+      // transcript. One member per call, so a summary arriving redraws that row alone.
+      summaries: StateFamily<string>
+
     }
   }
 }
