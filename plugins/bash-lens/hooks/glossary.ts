@@ -172,16 +172,16 @@ G.pnpm!.sub!.nx = G.nx!
 G.pnpm!.sub!.exec = { what: 'run a local binary', sub: { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma! } }
 G.npx!.sub = { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma!, jest: G.jest! }
 
-// Explains a simple command from its unquoted words: what it is, its sub-commands, its flags.
-export const describeSimple = (values: string[]): string => {
+// Explains a simple command from its unquoted words: what it is and its sub-commands, then each
+// flag it knows, explained ("-r: in folders, recursively").
+export const describeParts = (values: string[]): { what: string; flags: string[] } => {
   const name = values[0]!.slice(values[0]!.lastIndexOf('/') + 1)
   const found = G[name]
   if (!found) {
-    if (name.startsWith('./') || values[0]!.includes('/')) return `run the program ${name}`
-    return `run ${name}`
+    if (name.startsWith('./') || values[0]!.includes('/')) return { what: `run the program ${name}`, flags: [] }
+    return { what: `run ${name}`, flags: [] }
   }
   let entry: Entry = found
-  const parts: string[] = []
   let label = entry.what
   const flagsSeen: string[] = []
   let flagTable: Record<string, string> = { ...entry.flags }
@@ -201,10 +201,13 @@ export const describeSimple = (values: string[]): string => {
     flagTable = { ...flagTable, ...sub.flags }
   }
   for (const v of values.slice(1)) if (v.startsWith('-') && !flagsSeen.includes(v)) flagsSeen.push(v)
-  parts.push(label)
-  const flags = flagsSeen.flatMap(f => explainFlag(f, flagTable))
-  if (flags.length > 0) parts.push(`(${[...new Set(flags)].join('; ')})`)
-  return parts.join(' ')
+  return { what: label, flags: [...new Set(flagsSeen.flatMap(f => explainFlag(f, flagTable)))] }
+}
+
+// The same on one line: what it is, then its flags in brackets.
+export const describeSimple = (values: string[]): string => {
+  const { what, flags } = describeParts(values)
+  return flags.length > 0 ? `${what} (${flags.join('; ')})` : what
 }
 
 const explainFlag = (flag: string, table: Record<string, string>): string[] => {

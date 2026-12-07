@@ -27,7 +27,7 @@ const setUp = (on: On, result: (command: string) => object) => {
   on('tool.call', (_, e) => result((e as { command: string }).command) as never)
 }
 
-test('a finished command shows its description, steps and output', async ($, on) => {
+test('a finished command shows its description, each line explained, and its output', async ($, on) => {
   setUp(on, () => ({ result: { stdout: 'a.ts\nb.ts\n', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Bash', command: 'git ls-files | grep ts', description: 'List tracked TypeScript files' })
@@ -35,7 +35,7 @@ test('a finished command shows its description, steps and output', async ($, on)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /List tracked TypeScript files/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /git ls-files: list tracked files/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /its output is piped into/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Steps$/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /Output · 2 lines/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^b\.ts$/ })).toBeTruthy()
   await ui.unmount()
@@ -108,5 +108,28 @@ test("a subagent's open command names its task", async ($, on) => {
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /⑂ Explore: Find the parser/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a wide pane shows each line of code beside what it does', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: '3\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'grep -rn TODO src 2>/dev/null | wc -l', description: 'Count the TODOs' })
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120 }, surface: 'terminal' })
+  expect(await ui.find({ type: 'Code', text: /^\| wc -l$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^search text for a pattern$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^-r in folders, recursively · -n show line numbers · 2>\/dev\/null discard errors$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /its output is piped into/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('a command the lines cannot follow falls back to the steps apart', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: 'a\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: '( cd x; ls )', description: 'List in a subshell' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /run these in a subshell/ })).toBeTruthy()
   await ui.unmount()
 })
