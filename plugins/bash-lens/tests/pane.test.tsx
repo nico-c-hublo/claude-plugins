@@ -81,3 +81,32 @@ test("Claude's own command carries no agent tag, and a subagent's transcript in 
   expect(await agentView.find({ type: 'Text', text: /No shell commands from Explore: Find the parser|No shell commands from this agent/ })).toBeTruthy()
   await agentView.unmount()
 })
+
+test('a folded command is one row: destructive mark, failed exit, subagent type, no $ line', async ($, on) => {
+  setUp(on, command =>
+    command === 'cat nope' ? { isError: true, result: undefined, text: 'Exit code 2\nno such file' } : { result: { stdout: 'x\n', stderr: '', interrupted: false } },
+  )
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'rm -rf dist', description: 'Clean the build' })
+  await $.tool.call({ tool: 'Bash', command: 'cat nope', description: 'Print a missing file' })
+  await $.tool.call({ tool: 'Bash', command: 'ls src', description: 'List the sources', agentId: 'ag1' })
+  await $.tool.call({ tool: 'Bash', command: 'echo done', description: 'Newest' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^▲ DELETE$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^exit 2$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^⑂ Explore$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /Find the parser/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /^\s*\$ / })).toBeFalsy()
+  await ui.unmount()
+})
+
+test("a subagent's open command names its task", async ($, on) => {
+  setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls src', description: 'List the sources', agentId: 'ag1' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /⑂ Explore: Find the parser/ })).toBeTruthy()
+  await ui.unmount()
+})

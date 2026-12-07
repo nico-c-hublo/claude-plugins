@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { countSteps, explainScript, pretty } from '../hooks/shell'
+import { countSteps, danger, explainScript, pretty } from '../hooks/shell'
 import { plain, render } from '../hooks/screen'
 
 // The breakdown: commands split where the shell splits them, joined as the shell joins them.
@@ -90,4 +90,12 @@ test('256 and true colours, bold and links', async () => {
   expect(line!.map(s => s.text)).toEqual(['red', ' ', 'blue', ' link'])
   expect(line![0]).toEqual({ text: 'red', bold: true, fg: '#ff0000' })
   expect(line![2]!.fg).toBe('#0080ff')
+})
+
+test('danger names the first destructive word, nested steps included', async () => {
+  expect(danger(explainScript('rm -rf dist'))).toBe('DELETE')
+  expect(danger(explainScript('git push --force origin main'))).toBe('FORCE')
+  expect(danger(explainScript('find . -name "*.tmp" -exec rm {} \;'))).toBe('DELETE')
+  expect(danger(explainScript('git reset --hard HEAD~1'))).toBe('DISCARD')
+  expect(danger(explainScript('ls -la && git status'))).toBeNull()
 })

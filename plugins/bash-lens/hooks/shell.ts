@@ -518,3 +518,15 @@ export const pretty = (src: string): string => {
 
 // How tangled a command is: the number of commands in it, nested ones included.
 export const countSteps = (steps: Step[]): number => steps.reduce((n, s) => n + 1 + countSteps(s.nested), 0)
+
+// The first word in capitals the glossary gave a step, nested ones included: what a folded row
+// flags as destructive. Null when the command deletes, forces, rewrites, discards or merges nothing.
+const DANGER = /\b(DELETE|FORCE|REWRITE|DISCARD|MERGE)\b/
+
+export const danger = (steps: Step[]): string | null => {
+  for (const s of steps) {
+    const found = DANGER.exec(s.explain)?.[1] ?? danger(s.nested)
+    if (found) return found
+  }
+  return null
+}

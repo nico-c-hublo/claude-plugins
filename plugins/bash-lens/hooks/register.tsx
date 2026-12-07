@@ -3,7 +3,7 @@ import type { Register, RenderChildren } from 'claude-code'
 
 import type { BashCall, CallStatus } from '../types'
 import { render, type Line } from './screen'
-import { countSteps, explainScript, pretty, type Joiner, type Step } from './shell'
+import { countSteps, danger, explainScript, pretty, type Joiner, type Step } from './shell'
 
 const PANE = 'bash-lens'
 const TITLE = 'Bash'
@@ -58,6 +58,17 @@ export const register: Register = (on, options) => {
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
   // What each background output file held at the last poll.
   const seen = new Map<string, string>()
+  // Each call's breakdown, read once rather than on every redraw of the pane (a tick a second
+  // while something runs). It starts over on a reload, as the module's variables do.
+  const parsed = new Map<string, { command: string; steps: Step[]; danger: string | null }>()
+  const analysis = (call: BashCall) => {
+    const known = parsed.get(call.id)
+    if (known && known.command === call.command) return known
+    const steps = explainScript(call.command)
+    const fresh = { command: call.command, steps, danger: danger(steps) }
+    parsed.set(call.id, fresh)
+    return fresh
+  }
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'bash-lens', description: 'Show the shell commands of this session in a pane' })
@@ -205,6 +216,8 @@ export const register: Register = (on, options) => {
     const list = (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
     const running = list.filter(c => c.status === 'running').length
     const newest = list[0]?.id
+    const kept = new Set(all.map(c => c.id))
+    for (const id of parsed.keys()) if (!kept.has(id)) parsed.delete(id)
 
     const toggle = (id: string) => update($, toggled, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
     const toggleFull = (id: string) => update($, full, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
@@ -241,24 +254,44 @@ export const register: Register = (on, options) => {
         return rows
       })
 
+    // One row, shared by the open and the folded card: status, time, who, what, and what went wrong.
     const header = (call: BashCall) => {
-      const end = call.endedAt ?? now
-      // Only a subagent's command is tagged: Claude's own are the default.
-      const who = call.agentId ? `⑂ ${labels[call.agentId] ?? 'subagent'} · ` : ''
+      const time = elapsed((call.endedAt ?? now) - call.startedAt)
+      const title = call.description || call.command.split('\n')[0]!
+      // Only a subagent's command is tagged: Claude's own are the default. The type alone here,
+      // its task in the open card.
+      const agentType = call.agentId ? (labels[call.agentId] ?? 'subagent').split(': ')[0]! : null
+      const flag = analysis(call).danger
       return (
-        <Button key={`head-${call.id}`} plain onPress={() => toggle(call.id)}>
-          <Text wrap="truncate-end">
+        <Button key={`head-${call.id}`} plain label={`${title} · ${time}`} onPress={() => toggle(call.id)}>
+          <Box flexDirection="row" gap={1}>
             <Text color={TONE[call.status]} bold>
               {ICON[call.status]}
-            </Text>{' '}
-            <Text bold>{call.description || call.command.split('\n')[0]}</Text>
-            <Text dimColor>
-              {'  '}
-              {who}
-              {elapsed(end - call.startedAt)}
-              {call.exitCode !== null ? ` · exit ${call.exitCode}` : ''}
             </Text>
-          </Text>
+            <Box width={6} flexShrink={0} justifyContent="flex-end">
+              <Text dimColor>{time}</Text>
+            </Box>
+            {agentType !== null && (
+              <Box flexShrink={0}>
+                <Text color="suggestion">{`⑂ ${agentType}`}</Text>
+              </Box>
+            )}
+            <Box flexGrow={1} flexShrink={1}>
+              <Text bold wrap="truncate-end">
+                {title}
+              </Text>
+            </Box>
+            {call.exitCode !== null && call.exitCode !== 0 && (
+              <Box flexShrink={0}>
+                <Text color="error">{`exit ${call.exitCode}`}</Text>
+              </Box>
+            )}
+            {flag !== null && (
+              <Box flexShrink={0}>
+                <Text color="error" bold>{`▲ ${flag}`}</Text>
+              </Box>
+            )}
+          </Box>
         </Button>
       )
     }
@@ -293,19 +326,22 @@ export const register: Register = (on, options) => {
 
     const card = (call: BashCall) => {
       const isOpen = (call.id === newest) !== flipped.includes(call.id)
+      // Folded: the header alone, its icon under the open card's (border and padding).
       if (!isOpen) {
         return (
-          <Box flexDirection="column">
+          <Box flexDirection="column" paddingLeft={1}>
             {header(call)}
-            <Text dimColor wrap="truncate-end">{`  $ ${call.command.replace(/\s*\n\s*/g, ' ⏎ ')}`}</Text>
           </Box>
         )
       }
-      const breakdown = explainScript(call.command)
+      const breakdown = analysis(call).steps
       const isSimple = countSteps(breakdown) === 1 && breakdown[0]!.notes.length === 0
       return (
         <Box flexDirection="column" borderStyle="round" borderColor={TONE[call.status]} paddingX={1}>
           {header(call)}
+          {call.agentId !== null && (
+            <Text color="suggestion" wrap="truncate-end">{`⑂ ${labels[call.agentId] ?? 'subagent'}`}</Text>
+          )}
           <Code source={pretty(call.command)} language="bash" />
           {isSimple ? (
             <Text dimColor>{breakdown[0]!.explain}</Text>
