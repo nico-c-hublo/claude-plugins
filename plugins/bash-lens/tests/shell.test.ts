@@ -2,6 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { annotate, countSteps, danger, details, explainScript, pretty } from '../hooks/shell'
 import { plain, render } from '../hooks/screen'
+import { MAX_LINES, parse, prompt } from '../hooks/explain'
 
 // The breakdown: commands split where the shell splits them, joined as the shell joins them.
 
@@ -175,4 +176,15 @@ test('commands agents commonly run are annotated, not left to the fallback', asy
     'git diff HEAD~1 -- src/ \\\n  | grep "^+" \\\n  | head',
   ]
   for (const command of commands) expect([command, annotate(command) !== null]).toEqual([command, true])
+})
+
+test("parse reads Haiku's numbered lines, 0-based, and drops the rest", () => {
+  expect(parse('1: a\nbruit\n3) c\n9: hors bornes', 3)).toEqual({ 0: 'a', 2: 'c' })
+  expect(parse('0: none\n2. b', 3)).toEqual({ 1: 'b' })
+})
+
+test('prompt numbers the laid-out lines from 1, at most 40', () => {
+  expect(prompt('', 'cd a && ls')).toMatch(/\(none\)[\s\S]*\n1: cd a\n2: && ls$/)
+  const long = Array.from({ length: 45 }, (_, i) => `echo ${i}`).join('\n')
+  expect(prompt('d', long)).toMatch(new RegExp(`\\n${MAX_LINES}: echo 39\\n\\(5 more lines not shown\\)$`))
 })

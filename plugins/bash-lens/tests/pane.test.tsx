@@ -17,14 +17,20 @@ const PANE = {
   },
 } as const
 
-const setUp = (on: On, result: (command: string) => object) => {
-  mock.clock(on, { now: 1_000 })
+// Haiku's reply, when a test gives one; otherwise the model never answers.
+const setUp = (on: On, result: (command: string) => object, reply?: string) => {
+  const clock = mock.clock(on, { now: 1_000 })
+  const asked: string[] = []
   on('command.register', () => ({ value: { command: 'bash-lens' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('agent.list', () => ({ value: [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }] as never }))
-  on('model.complete', () => ({ value: { isAnswered: false, reason: 'aborted' } as never }))
+  on('model.complete', (_, e) => {
+    asked.push((e as { prompt: string }).prompt)
+    return { value: (reply === undefined ? { isAnswered: false, reason: 'aborted' } : { isAnswered: true, text: reply }) as never }
+  })
   on('tool.call', (_, e) => result((e as { command: string }).command) as never)
+  return { clock, asked }
 }
 
 test('a finished command shows its description, each line explained, and its output', async ($, on) => {
@@ -131,5 +137,63 @@ test('a command the lines cannot follow falls back to the steps apart', async ($
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /run these in a subshell/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+const TODOS = 'cd src && grep -rn TODO . | wc -l'
+const ok = () => ({ result: { stdout: '3\n', stderr: '', interrupted: false } })
+
+test("Haiku's answer replaces the glossary's, line by line", async ($, on) => {
+  const { clock, asked } = setUp(on, ok, '1: enter the folder\n2: list each TODO\nnoise')
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+  await clock.settle()
+
+  expect(asked[0]).toMatch(/^1: cd src$/m)
+  expect(asked[0]).toMatch(/^2: && grep -rn TODO \.$/m)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /list each TODO/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^change folder$/ })).toBeFalsy()
+  // Line 3 got no answer: the glossary keeps it, and the flags stay the glossary's.
+  expect(await ui.find({ type: 'Text', text: /^count$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /-r in folders, recursively/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /Explained by Haiku/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('an unnumbered answer leaves the glossary in place', async ($, on) => {
+  const { clock } = setUp(on, ok, 'cd src — enter the folder')
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /enter the folder/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /✦/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('where the lines cannot be annotated, Haiku answers apart, after each line', async ($, on) => {
+  const { clock } = setUp(on, ok, '1: list x in a subshell, leaving the folder as is')
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: '( cd x; ls ); ( cd y; ls ); echo done', description: 'List two folders' })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^Explained by Haiku$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /— list x in a subshell, leaving the folder as is$/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('with the explanation off, the model is not asked', { options: { explain: 'off' } }, async ($, on) => {
+  const { clock, asked } = setUp(on, ok, '1: enter the folder')
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+  await clock.settle()
+
+  expect(asked).toEqual([])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^change folder$/ })).toBeTruthy()
   await ui.unmount()
 })

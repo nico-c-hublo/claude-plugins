@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register, RenderChildren } from 'claude-code'
 
 import type { BashCall, CallStatus } from '../types'
+import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import { render, type Line } from './screen'
 import { annotate, countSteps, danger, details, explainScript, pretty, type Joiner, type Row, type Step } from './shell'
 
@@ -14,17 +15,11 @@ const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
 
 // Change the tag when BashCall's fields change: a reload then starts from an empty list.
-const calls = atom({ plugin: 'bash-lens', key: 'calls' } as const, [], { shape: 'calls-1' })
+const calls = atom({ plugin: 'bash-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
 const toggled = atom({ plugin: 'bash-lens', key: 'toggled' } as const, [])
 const full = atom({ plugin: 'bash-lens', key: 'full' } as const, [])
 const agents = atom({ plugin: 'bash-lens', key: 'agents' } as const, {})
 const tick = atom({ plugin: 'bash-lens', key: 'tick' } as const, 0)
-
-const EXPLAIN_SYSTEM =
-  'You explain shell commands to a developer who watches an AI coding agent run them and wants to follow along. ' +
-  'Answer with one line per step, in execution order, at most 8 lines, each "<the part of the command> — <what it does and why it matters here>". ' +
-  'Indent a nested step (inside $(...), bash -c, xargs, find -exec, a loop) by two spaces. Name anything destructive or that writes outside the project. ' +
-  'Plain text: no markdown, no intro, no closing sentence.'
 
 const tail = (text: string, max = KEEP_OUTPUT) => (text.length > max ? text.slice(text.length - max) : text)
 
@@ -149,10 +144,13 @@ export const register: Register = (on, options) => {
               const reply = await $.model.complete({
                 model: 'haiku',
                 system: EXPLAIN_SYSTEM,
-                prompt: `The agent's own description: ${call.description || '(none)'}\n\nCommand:\n${e.command.slice(0, 6000)}`,
-                maxTokens: 400,
+                prompt: prompt(call.description, e.command),
+                maxTokens: 800,
               })
-              if (reply.isAnswered && reply.text.trim()) await update($, calls, patching(id, () => ({ ai: reply.text.trim() })))
+              if (!reply.isAnswered) return
+              // Unnumbered or off the lines: the glossary stays.
+              const ai = parse(reply.text, lines(e.command).length)
+              if (Object.keys(ai).length > 0) await update($, calls, patching(id, () => ({ ai })))
             })().catch(() => undefined)
           })
         }
@@ -262,10 +260,20 @@ export const register: Register = (on, options) => {
         return rows
       })
 
-    // What a step does, then its flags and redirections, dim.
-    const explanation = (s: Step, lead = '') => {
+    // What a step does, in Haiku's words when it answered for the line (marked ✦), else the
+    // glossary's; then its flags and redirections, dim, which stay the glossary's facts.
+    const explanation = (s: Step, lead = '', ai?: string) => {
       const more = details(s)
-      return [<Text>{lead + s.what}</Text>, ...(more ? [<Text dimColor>{more}</Text>] : [])]
+      const what =
+        ai !== undefined ? (
+          <Text>
+            {lead + ai}
+            <Text dimColor> ✦</Text>
+          </Text>
+        ) : (
+          <Text>{lead + s.what}</Text>
+        )
+      return [what, ...(more ? [<Text dimColor>{more}</Text>] : [])]
     }
 
     // Steps nested in a line ($(…), bash -c, xargs, find -exec, wrappers), under it and one notch in.
@@ -282,7 +290,7 @@ export const register: Register = (on, options) => {
 
     // The laid-out command, each line with what it does: beside it when the pane is wide, under it
     // otherwise. Lines that run nothing (do, done, a heredoc body) stay together as one block.
-    const annotated = (rows: Row[]) => {
+    const annotated = (rows: Row[], ai: BashCall['ai']) => {
       const isWide = e.props.bodyColumns >= WIDE
       // The card's border and padding take four columns.
       const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)) + 2, Math.floor((width - 4) * 0.55))
@@ -292,13 +300,14 @@ export const register: Register = (on, options) => {
         if (bare.length > 0) out.push(<Code source={bare.join('\n')} language="bash" wrap="truncate-end" />)
         bare = []
       }
-      for (const row of rows) {
+      for (const [i, row] of rows.entries()) {
         if (row.step === null) {
           bare.push(row.code)
           continue
         }
         flush()
         const lead = LEAD[row.step.joiner]
+        const said = ai?.[i]
         if (isWide) {
           out.push(
             <Box flexDirection="row">
@@ -306,7 +315,7 @@ export const register: Register = (on, options) => {
                 <Code source={row.code} language="bash" wrap="truncate-end" />
               </Box>
               <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-                {explanation(row.step, lead)}
+                {explanation(row.step, lead, said)}
               </Box>
             </Box>,
           )
@@ -314,7 +323,7 @@ export const register: Register = (on, options) => {
           out.push(
             <Code source={row.code} language="bash" />,
             <Box flexDirection="column" paddingLeft={5}>
-              {explanation(row.step, lead)}
+              {explanation(row.step, lead, said)}
             </Box>,
           )
         }
@@ -322,6 +331,20 @@ export const register: Register = (on, options) => {
       }
       flush()
       return out
+    }
+
+    // Where the lines cannot be annotated: Haiku's answers apart, each after its line of code.
+    const haiku = (command: string, ai: Record<number, string>) => {
+      const code = pretty(command).split('\n')
+      return Object.keys(ai)
+        .map(Number)
+        .sort((a, b) => a - b)
+        .map(i => (
+          <Text>
+            <Text color="suggestion">{code[i]?.trim() ?? ''}</Text>
+            {` — ${ai[i]}`}
+          </Text>
+        ))
     }
 
     // One row, shared by the open and the folded card: status, time, who, what, and what went wrong.
@@ -438,13 +461,11 @@ export const register: Register = (on, options) => {
           {call.agentId !== null && (
             <Text color="suggestion" wrap="truncate-end">{`⑂ ${labels[call.agentId] ?? 'subagent'}`}</Text>
           )}
-          {rows !== null ? <Box flexDirection="column">{annotated(rows)}</Box> : apart}
-          {call.ai !== null && (
+          {rows !== null ? <Box flexDirection="column">{annotated(rows, call.ai)}</Box> : apart}
+          {rows === null && call.ai !== null && (
             <Box flexDirection="column" marginTop={1}>
               <Text dimColor>Explained by Haiku</Text>
-              {call.ai.split('\n').map(l => (
-                <Text>{l || ' '}</Text>
-              ))}
+              {haiku(call.command, call.ai)}
             </Box>
           )}
           {call.note !== '' && <Text color={call.status === 'denied' ? 'error' : 'warning'}>{call.note}</Text>}
