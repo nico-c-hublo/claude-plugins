@@ -1,8 +1,9 @@
 import { atom, memberOf, read, update } from 'claude-code'
-import type { Register, RenderChildren } from 'claude-code'
+import type { CoreEngineInterface, Register, RenderChildren, StateDollar } from 'claude-code'
 
 import type { BashCall, CallStatus } from '../types'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
+import { linkPaths } from './paths'
 import { render, type Line } from './screen'
 import { annotate, breakLine, countSteps, danger, details, explainScript, pretty, type Joiner, type Row, type Step } from './shell'
 
@@ -13,6 +14,10 @@ const KEEP_OUTPUT = 64_000
 const SHOWN_CALLS = 40
 const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
+// What is kept with the conversation: the calls the pane shows, each output's last characters, and
+// the whole under the engine's 100,000 characters a value.
+const SAVED_OUTPUT = 2_000
+const SAVED_SIZE = 90_000
 
 // Change the tag when BashCall's fields change: a reload then starts from an empty list.
 const calls = atom({ plugin: 'bash-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
@@ -21,6 +26,8 @@ const full = atom({ plugin: 'bash-lens', key: 'full' } as const, [])
 const agents = atom({ plugin: 'bash-lens', key: 'agents' } as const, {})
 const tick = atom({ plugin: 'bash-lens', key: 'tick' } as const, 0)
 const summaries = atom({ plugin: 'bash-lens', key: 'summaries' } as const, '')
+const saved = atom({ plugin: 'bash-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
+const paneShown = atom({ plugin: 'bash-lens', key: 'paneShown' } as const, true)
 
 // A call's card in the pane and its row in the transcript light together under the pointer.
 const scope = (id: string) => `bash-lens:${id}`.slice(0, 64)
@@ -58,11 +65,52 @@ const JOIN_TEXT: Record<Joiner, string> = {
   background: '↓ in the background (&), and at once',
 }
 
+// The saved calls this session has not run, with the session's own: a resume or a fork brings the
+// saved ones back. One that was running when the conversation closed has no result to show; one in
+// the background keeps the output it had printed.
+const merge = (kept: BashCall[], live: BashCall[]): BashCall[] => {
+  const ids = new Set(live.map(c => c.id))
+  const restored = kept
+    .filter(c => !ids.has(c.id))
+    .map(c =>
+      c.status === 'running'
+        ? { ...c, status: 'error' as const, endedAt: c.startedAt, note: 'Its result was not kept: the conversation closed while it ran.' }
+        : c,
+    )
+  return [...restored, ...live].sort((a, b) => a.startedAt - b.startedAt)
+}
+
+// The history as it is kept: the last calls shown, each output's tail, oldest dropped past the size.
+const compact = (list: BashCall[], labels: Record<string, string>) => {
+  let kept = list.slice(-SHOWN_CALLS).map(c => ({ ...c, stdout: tail(c.stdout, SAVED_OUTPUT), stderr: tail(c.stderr, SAVED_OUTPUT) }))
+  const value = () => ({
+    calls: kept,
+    agents: Object.fromEntries(Object.entries(labels).filter(([id]) => kept.some(c => c.agentId === id))),
+  })
+  while (kept.length > 0 && JSON.stringify(value()).length > SAVED_SIZE) kept = kept.slice(1)
+  return value()
+}
+
 // A list mapper that changes one call.
 const patching =
   (id: string, change: (call: BashCall) => Partial<BashCall>) =>
   (list: BashCall[]): BashCall[] =>
     list.map(call => (call.id === id ? { ...call, ...change(call) } : call))
+
+// Every change to the calls is kept with the conversation as well, merged with what came back.
+const change = async ($: StateDollar, fn: (list: BashCall[]) => BashCall[]) => {
+  const list = await update($, calls, fn)
+  const kept = await read($, saved)
+  const labels = { ...kept.agents, ...(await read($, agents)) }
+  await update($, saved, () => compact(merge(kept.calls, list), labels), { lasts: 'transcript' })
+}
+
+// Whether the pane is drawn and in front: read again when a command starts and while one runs.
+const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
+  const pane = (await $.ui.panes()).find(p => p.id === PANE)
+  const isShown = pane !== undefined && pane.isPlaced && pane.isShown
+  if ((await read($, paneShown)) !== isShown) await update($, paneShown, () => isShown)
+}
 
 export const register: Register = (on, options) => {
   const explainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
@@ -81,15 +129,25 @@ export const register: Register = (on, options) => {
     return fresh
   }
 
+  // Where relative paths in the output are read from.
+  let cwd = '/'
+
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'bash-lens', description: 'Show the shell commands of this session in a pane' })
+    cwd = e.cwd
+    await $.command.register({
+      name: 'bash-lens',
+      description: 'Show the shell commands of this session in a pane; full: over the whole window',
+      argumentHint: '[full]',
+    })
     if (options.openAtStart !== false) void $.ui.open({ id: PANE, title: TITLE })
 
-    // Elapsed times move while something runs.
+    // Elapsed times move while something runs, and the status line hears whether the pane shows.
     $.clock.every(1_000, () => {
       void (async () => {
         const list = await read($, calls)
-        if (list.some(c => c.status === 'running')) await update($, tick, n => n + 1)
+        if (!list.some(c => c.status === 'running')) return
+        await update($, tick, n => n + 1)
+        await checkPane($).catch(() => undefined)
       })().catch(() => undefined)
     })
 
@@ -103,7 +161,7 @@ export const register: Register = (on, options) => {
           const text = await $.fs.read(call.backgroundPath).catch(() => null)
           if (text === null || text === seen.get(call.id)) continue
           seen.set(call.id, text)
-          await update($, calls, patching(call.id, () => ({ stdout: tail(text), endedAt: now })))
+          await change($, patching(call.id, () => ({ stdout: tail(text), endedAt: now })))
         }
       })().catch(() => undefined)
     })
@@ -111,10 +169,29 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('command.run', { command: 'bash-lens' }, async $ => {
-    await $.ui.open({ id: PANE, title: TITLE })
-    return { text: 'Bash pane opened. Ctrl+X Tab moves the focus to it: the arrows scroll it, c copies the open command, o shows its full output, x collapses it, b goes back to the main conversation from a subagent view.' }
+  on('command.run', { command: 'bash-lens' }, async ($, e) => {
+    const isFull = e.args.trim() === 'full'
+    await $.ui.open({ id: PANE, title: TITLE, ...(isFull ? { placement: 'full' as const } : {}) })
+    const keys = 'c copies the open command, o shows its full output, x collapses it, b goes back to the main conversation from a subagent view.'
+    return {
+      text: isFull
+        ? `Bash pane opened over the whole window: the arrows scroll it, ${keys} Esc puts it back beside the transcript.`
+        : `Bash pane opened. Ctrl+X Tab moves the focus to it: the arrows scroll it, ${keys} /bash-lens full opens it over the whole window.`,
+    }
   })
+
+  // While commands run and the pane is closed or behind another, the status line counts them.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const list = await read($, calls)
+    const isShown = await read($, paneShown)
+    const running = list.filter(c => c.status === 'running').length
+    if (running === 0 || isShown || e.props.maxRows === 0) return next(e)
+    const note = `◐ ${running} running`
+    const rows = e.props.text === null || e.props.text === '' ? [] : e.props.text.split('\n')
+    if (rows.length < e.props.maxRows) rows.push(note)
+    else rows[rows.length - 1] = `${rows[rows.length - 1]} · ${note}`
+    return next({ ...e, props: { ...e.props, text: rows.join('\n') } })
+  }).catch(($, e, next) => next(e))
 
   // Under each Bash row of the transcript, the engine's row kept: what it deletes or rewrites, and
   // Haiku's line for the whole command once it is back. Under the pointer, the row and the call's
@@ -185,12 +262,13 @@ export const register: Register = (on, options) => {
       ai: null,
     }
     try {
-      await update($, calls, list => [...list, call].slice(-KEEP_CALLS))
       if (agentId && !(agentId in (await read($, agents)))) {
         const found = (await $.agent.list()).find(a => a.id === agentId)
         const label = found ? `${found.type}: ${found.description}` : `agent ${agentId.slice(0, 6)}`
         await update($, agents, map => ({ ...map, [agentId]: label }))
       }
+      await change($, list => [...list, call].slice(-KEEP_CALLS))
+      await checkPane($).catch(() => undefined)
       if (explainMode !== 'off') {
         const steps = explainScript(e.command)
         const isComplex = countSteps(steps) >= 3 || steps.some(s => s.nested.length > 0) || e.command.length > 160
@@ -208,7 +286,7 @@ export const register: Register = (on, options) => {
               // Unnumbered or off the lines: the glossary stays.
               const { summary, lines: ai } = parse(reply.text, lines(e.command).length)
               if (summary !== null) await update($, memberOf(summaries, { requestId: id }), () => summary)
-              if (Object.keys(ai).length > 0) await update($, calls, patching(id, () => ({ ai })))
+              if (Object.keys(ai).length > 0) await change($, patching(id, () => ({ ai })))
             })().catch(() => undefined)
           })
         }
@@ -222,11 +300,11 @@ export const register: Register = (on, options) => {
     try {
       const endedAt = await $.clock.now()
       if (ran.deny !== undefined) {
-        await update($, calls, patching(id, () => ({ status: 'denied', endedAt, note: ran.deny })))
+        await change($, patching(id, () => ({ status: 'denied', endedAt, note: ran.deny })))
       } else if (ran.isError) {
         const text = ran.text ?? ''
         const code = /Exit code (\d+)/.exec(text)
-        await update($, calls, patching(id, () => ({
+        await change($, patching(id, () => ({
           status: 'error',
           endedAt,
           exitCode: code ? Number(code[1]) : null,
@@ -252,7 +330,7 @@ export const register: Register = (on, options) => {
           r.backgroundTaskId ? `Running in the background (task ${r.backgroundTaskId}).` : '',
         ].filter(Boolean)
         const isBackground = Boolean(r.backgroundTaskId)
-        await update($, calls, patching(id, () => ({
+        await change($, patching(id, () => ({
           status: isBackground ? 'background' : 'ok',
           endedAt,
           stdout: tail(stdout),
@@ -268,14 +346,18 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Code, Progress } = $.ui.resolve(e)
-    const all = await read($, calls)
+    const { Box, Text, Button, Code, Link, Progress } = $.ui.resolve(e)
+    const kept = await read($, saved)
+    const all = merge(kept.calls, await read($, calls))
     const flipped = await read($, toggled)
     const fullIds = await read($, full)
-    const labels = await read($, agents)
+    const labels = { ...kept.agents, ...(await read($, agents)) }
     await read($, tick)
     const now = await $.clock.now()
     const width = Math.max(20, e.props.bodyColumns)
+    // Over the whole window, code and its explanation always sit side by side, and output lines
+    // wrap rather than being cut at the edge.
+    const isFullWindow = e.props.placement === 'full'
     const viewAgent = e.props.view.agentId
     const list = (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
     const running = list.filter(c => c.status === 'running').length
@@ -290,22 +372,29 @@ export const register: Register = (on, options) => {
       const copied = await $.ui.copy({ text: call.command, surface: e.surface })
       $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
     }
-    const kept = new Set(all.map(c => c.id))
-    for (const id of parsed.keys()) if (!kept.has(id)) parsed.delete(id)
+    const shownIds = new Set(all.map(c => c.id))
+    for (const id of parsed.keys()) if (!shownIds.has(id)) parsed.delete(id)
 
     const toggle = (id: string) => update($, toggled, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
     const toggleFull = (id: string) => update($, full, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
 
+    // A line of output in its colours; the file paths in it are links that open the file.
     const spans = (line: Line) =>
       line.length === 0 ? (
         <Text> </Text>
       ) : (
-        <Text wrap="truncate-end">
-          {line.map(s => (
-            <Text color={s.fg} backgroundColor={s.bg} bold={s.bold} dimColor={s.dim} italic={s.italic} underline={s.underline} inverse={s.inverse} strikethrough={s.strike}>
-              {s.text}
-            </Text>
-          ))}
+        <Text wrap={isFullWindow ? 'wrap' : 'truncate-end'}>
+          {line.flatMap(s =>
+            linkPaths(s.text, cwd).map(piece =>
+              piece.href !== null ? (
+                <Link href={piece.href}>{piece.text}</Link>
+              ) : (
+                <Text color={s.fg} backgroundColor={s.bg} bold={s.bold} dimColor={s.dim} italic={s.italic} underline={s.underline} inverse={s.inverse} strikethrough={s.strike}>
+                  {piece.text}
+                </Text>
+              ),
+            ),
+          )}
         </Text>
       )
 
@@ -364,7 +453,7 @@ export const register: Register = (on, options) => {
       // The card's border and padding take four columns, the gap between code and text two.
       const fullWidth = width - 4
       const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)), Math.floor((fullWidth - GAP) * CODE_SHARE))
-      const isWide = fullWidth - GAP - codeWidth >= MIN_TEXT
+      const isWide = isFullWindow || fullWidth - GAP - codeWidth >= MIN_TEXT
       const out: RenderChildren[] = []
       let bare: string[] = []
       const flush = () => {
@@ -600,7 +689,7 @@ export const register: Register = (on, options) => {
           {call.note !== '' && <Text color={call.status === 'denied' ? 'error' : 'warning'}>{call.note}</Text>}
           {output(call)}
           <Box gap={2} marginTop={1}>
-            <Button key={`copy-${call.id}`} label="Copy command" {...keys(call, 'c')} onPress={() => copy(call)} />
+            <Button key={`copy-${call.id}`} label="Copy command" variant="primary" {...keys(call, 'c')} onPress={() => copy(call)} />
             <Button key={`fold-${call.id}`} label="Collapse" dimColor {...keys(call, 'x')} onPress={() => toggle(call.id)} />
           </Box>
         </Box>
@@ -608,6 +697,36 @@ export const register: Register = (on, options) => {
     }
 
     const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
+
+    // The desktop app's minimized pane: what reads at a glance, where clicks may not reach. How many
+    // run, then the newest command with its status and time.
+    if (e.props.placement === 'widget') {
+      const last = list[0]
+      return (
+        <Box flexDirection="column" width={width}>
+          <Text dimColor wrap="truncate-end">
+            {list.length === 0
+              ? 'No shell commands yet'
+              : running > 0
+                ? `◐ ${running} running · ${list.length} command${list.length === 1 ? '' : 's'}`
+                : `${list.length} command${list.length === 1 ? '' : 's'}`}
+          </Text>
+          {last !== undefined && (
+            <Box flexDirection="row" gap={1}>
+              <Text color={TONE[last.status]} bold>
+                {ICON[last.status]}
+              </Text>
+              <Box flexShrink={0}>
+                <Text dimColor>{elapsed((last.endedAt ?? now) - last.startedAt)}</Text>
+              </Box>
+              <Box flexGrow={1} flexShrink={1}>
+                <Text wrap="truncate-end">{last.description || last.command.split('\n')[0]!}</Text>
+              </Box>
+            </Box>
+          )}
+        </Box>
+      )
+    }
     const summary = (
       <Text dimColor wrap="truncate-end">
         {list.length === 0

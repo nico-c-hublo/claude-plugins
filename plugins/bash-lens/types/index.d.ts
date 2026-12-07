@@ -40,7 +40,11 @@ declare module 'claude-code' {
       // Haiku's one-line summary of a call, by tool_use_id, shown under its row in the
       // transcript. One member per call, so a summary arriving redraws that row alone.
       summaries: StateFamily<string>
-
+      // The history kept with the conversation (lasts: 'transcript'), so a resume or a fork shows
+      // it again: the last calls, their output cut short, and the labels of their agents.
+      saved: Shaped<{ calls: BashCall[]; agents: Record<string, string> }>
+      // Whether the pane is drawn and in front; the status line counts running commands otherwise.
+      paneShown: boolean
     }
   }
 }

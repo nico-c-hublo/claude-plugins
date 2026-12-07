@@ -22,8 +22,12 @@ const setUp = (on: On, result: (command: string) => object, reply?: string) => {
   const clock = mock.clock(on, { now: 1_000 })
   const asked: string[] = []
   const ids: string[] = []
+  const placements: (string | undefined)[] = []
   on('command.register', () => ({ value: { command: 'bash-lens' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_, e) => {
+    placements.push((e as { placement?: string }).placement)
+    return { value: { isPlaced: true } }
+  })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('agent.list', () => ({ value: [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }] as never }))
   on('model.complete', (_, e) => {
@@ -34,7 +38,7 @@ const setUp = (on: On, result: (command: string) => object, reply?: string) => {
     ids.push((e as { tool_use_id: string }).tool_use_id)
     return result((e as { command: string }).command) as never
   })
-  return { clock, asked, ids }
+  return { clock, asked, ids, placements }
 }
 
 test('a finished command shows its description, each line explained, and its output', async ($, on) => {
@@ -506,3 +510,188 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 }
+
+// Over the whole window, and minimized on the desktop app.
+
+test('/bash-lens full asks for the whole window; /bash-lens alone does not', async ($, on) => {
+  const { placements } = setUp(on, ok)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  placements.length = 0
+  const presentation = { isFullscreen: true, columns: 160 }
+  const opened = await $.command.run({ command: 'bash-lens', args: 'full', origin: { kind: 'composer' }, presentation } as never)
+  await $.command.run({ command: 'bash-lens', args: '', origin: { kind: 'composer' }, presentation } as never)
+  expect(placements).toEqual(['full', undefined])
+  expect((opened as { text?: string }).text).toMatch(/Esc puts it back/)
+})
+
+for (const surface of SURFACES) {
+  test(`${surface}: over the whole window, a narrow pane still puts each line beside what it does`, async ($, on) => {
+    setUp(on, ok)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 40, placement: 'full' }, surface })
+    expect((await besides(ui)).length > 0).toBe(true)
+    await ui.unmount()
+  })
+
+  test(`${surface}: over the whole window, output lines wrap rather than being cut`, async ($, on) => {
+    setUp(on, () => ({ result: { stdout: `${'word '.repeat(40)}\n`, stderr: '', interrupted: false } }))
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'echo words', description: 'Say words' })
+    const wraps = async (placement: 'dock' | 'full') => {
+      const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement }, surface })
+      const line = await ui.find({ type: 'Text', text: /^word word/ })
+      await ui.unmount()
+      return (line?.props as { wrap?: string }).wrap
+    }
+    expect(await wraps('dock')).toBe('truncate-end')
+    expect(await wraps('full')).toBe('wrap')
+  })
+}
+
+test('minimized on the desktop app, the pane shows the running count and the newest command', async ($, on) => {
+  let finish = () => {}
+  const { clock } = setUp(on, command => (command === 'sleep 5' ? new Promise(resolve => (finish = () => resolve(ok()))) : ok()))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+  const running = $.tool.call({ tool: 'Bash', command: 'sleep 5', description: 'Wait a while' })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^◐ 1 running · 2 commands$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Wait a while$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /List files/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Button' })).toBeFalsy()
+  expect(await ui.find({ type: 'Code' })).toBeFalsy()
+  await ui.unmount()
+
+  finish()
+  await running
+  const done = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface: 'desktop' })
+  expect(await done.find({ type: 'Text', text: /^2 commands$/ })).toBeTruthy()
+  expect(await done.find({ type: 'Text', text: /^✓$/ })).toBeTruthy()
+  await done.unmount()
+})
+
+// The status line under the prompt, as the terminal asks for it.
+const STATUS = { plugin: 'bash-lens', component: 'StatusLine', requestId: 'status', props: { text: 'main · 42%', isManaged: false, isWorking: true, maxRows: 5, columns: 100 } } as const
+
+for (const [shown, expected] of [
+  [false, 'main · 42%\n◐ 1 running'],
+  [true, 'main · 42%'],
+] as const) {
+  test(`with a command running and the pane ${shown ? 'shown' : 'closed'}, the status line ${shown ? 'is left alone' : 'counts it'}`, async ($, on) => {
+    let finish = () => {}
+    const { clock } = setUp(on, () => new Promise(resolve => (finish = () => resolve(ok()))))
+    on('ui.panes', () => ({ value: (shown ? [{ id: 'bash-lens', title: 'Bash', isShown: true, isFocused: false, isPlaced: true }] : []) as never }))
+    const texts: (string | null)[] = []
+    on('ui.render', { component: 'StatusLine' }, (_, e, next) => {
+      texts.push((e.props as { text: string | null }).text)
+      return next(e)
+    })
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const running = $.tool.call({ tool: 'Bash', command: 'sleep 5', description: 'Wait' })
+    await clock.settle()
+
+    const ui = await $.ui.mount({ ...STATUS, surface: 'terminal' })
+    expect(texts.at(-1)).toBe(expected)
+    await ui.unmount()
+    finish()
+    await running
+  })
+}
+
+test('with no command running, the status line is left alone', async ($, on) => {
+  setUp(on, ok)
+  on('ui.panes', () => ({ value: [] as never }))
+  const texts: (string | null)[] = []
+  on('ui.render', { component: 'StatusLine' }, (_, e, next) => {
+    texts.push((e.props as { text: string | null }).text)
+    return next(e)
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+  const ui = await $.ui.mount({ ...STATUS, surface: 'terminal' })
+  expect(texts.at(-1)).toBe('main · 42%')
+  await ui.unmount()
+})
+
+// The history kept with the conversation.
+
+// What the pane reads once a resume brought the kept history back: the test fills `values`, by
+// key, when the resume happens; other keys read as stored.
+const restored = (on: On) => {
+  const values: Record<string, unknown> = {}
+  on('state.get', (_, e, next) => {
+    const { plugin, key } = e as { plugin: string; key: string }
+    return plugin === 'bash-lens' && key in values ? { value: { value: values[key], version: 1 } as never } : next(e)
+  })
+  return values
+}
+
+test('the history is kept with the conversation, and comes back on a resume', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: 'x\n'.repeat(5_000), stderr: '', interrupted: false } }))
+  const resume = restored(on)
+  const writes: { value: unknown; lasts?: string }[] = []
+  on('state.set', (_, e, next) => {
+    const w = e as { plugin: string; key: string; value: unknown; lasts?: string }
+    if (w.plugin === 'bash-lens' && w.key === 'saved') writes.push({ value: w.value, lasts: w.lasts })
+    return next(e)
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls src', description: 'List the sources', agentId: 'ag1' })
+  await $.tool.call({ tool: 'Bash', command: 'echo two', description: 'Second' })
+
+  expect(writes.length > 0).toBe(true)
+  expect(writes.every(w => w.lasts === 'transcript')).toBe(true)
+  const last = writes.at(-1)!.value as { shape: string; value: { calls: { stdout: string }[]; agents: Record<string, string> } }
+  expect(last.value.calls).toHaveLength(2)
+  expect(last.value.calls[0]!.stdout.length <= 2_000).toBe(true)
+  expect(last.value.agents).toEqual({ ag1: 'Explore: Find the parser' })
+
+  // A new process: the session's own list starts empty, and the kept one comes back.
+  Object.assign(resume, { calls: { shape: 'calls-2', value: [] }, agents: {}, saved: last })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^Second$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^⑂ Explore$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^2 commands · all agents · newest first$/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a command still running when the conversation closed comes back without a result', async ($, on) => {
+  setUp(on, ok)
+  const resume = restored(on)
+  const call = {
+    id: 'old1', agentId: null, description: 'Wait', command: 'sleep 5', startedAt: 500, endedAt: null, status: 'running',
+    exitCode: null, stdout: '', stderr: '', note: '', backgroundPath: null, ai: null,
+  }
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  Object.assign(resume, { saved: { shape: 'saved-1', value: { calls: [call], agents: {} } } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ text: /^Running:/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /Its result was not kept/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+// Smaller things on the open card.
+
+test('file paths in the output are links to the file, read from the session folder', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: 'src/app.ts:12:3 error\nsee https://example.com/a.ts\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'tsc', description: 'Type-check' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const links = await ui.findAll({ type: 'Link' })
+  expect(links.map(l => (l.props as { href: string }).href)).toEqual(['file:///repo/src/app.ts'])
+  expect(links[0]!.text).toMatch(/src\/app\.ts$/)
+  await ui.unmount()
+})
+
+test('Copy command is the open card’s main button', async ($, on) => {
+  setUp(on, ok)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const copy = (await ui.findAll({ type: 'Button' })).find(b => /^copy-/.test(String((b.props as { key?: string }).key)))!
+  expect((copy.props as { variant?: string }).variant).toBe('primary')
+  await ui.unmount()
+})
