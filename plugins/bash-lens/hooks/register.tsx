@@ -146,6 +146,23 @@ export const register: Register = (on, options) => {
     )
   }).catch(($, e, next) => next(e))
 
+  // The transcript folds a run of calls into one count line, which hides the Bash rows and the line
+  // above. A group is unfolded where one of its Bash calls has something to say: a ▲ flag, or
+  // Haiku's summary once it is back (read for every call, so its arrival redraws the group). A run
+  // of safe, plain commands stays folded. The flag unfolds the whole group, its other calls too.
+  on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
+    if (e.props.isExpanded) return next(e)
+    let hasNote = false
+    for (const c of e.props.calls) {
+      if (c.tool !== 'Bash') continue
+      const command = (c.input as { command?: unknown } | undefined)?.command
+      if (typeof command !== 'string') continue
+      if (analysis(c.tool_use_id ?? `command:${command}`, command).danger !== null) hasNote = true
+      else if (c.tool_use_id && (await read($, memberOf(summaries, { requestId: c.tool_use_id }))) !== '') hasNote = true
+    }
+    return next(hasNote ? { ...e, props: { ...e.props, isExpanded: true } } : e)
+  }).catch(($, e, next) => next(e))
+
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const id = e.tool_use_id
     const agentId = e.agentId ?? null

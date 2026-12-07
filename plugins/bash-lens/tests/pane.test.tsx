@@ -300,3 +300,64 @@ for (const surface of SURFACES) {
     await running
   })
 }
+
+// A folded run of calls, as the transcript asks for it; the test's own hook beneath the mod reads
+// whether the mod unfolded it.
+const group = (calls: { id?: string; tool: string; command: string }[], isExpanded = false) => ({
+  plugin: 'bash-lens',
+  component: 'ToolGroup',
+  requestId: 'g1',
+  props: {
+    calls: calls.map(c => ({
+      tool_use_id: c.id,
+      tool: c.tool,
+      input: c.tool === 'Bash' ? { command: c.command } : { file_path: c.command },
+      isRunning: false,
+      isErrored: false,
+      isInterrupted: false,
+    })),
+    isActive: false,
+    isExpanded,
+    isCallsOnly: true,
+  },
+}) as const
+
+const unfolded = (on: On) => {
+  const seen: boolean[] = []
+  on('ui.render', { component: 'ToolGroup' }, (_, e, next) => {
+    seen.push((e.props as { isExpanded: boolean }).isExpanded)
+    return next(e)
+  })
+  return seen
+}
+
+for (const surface of SURFACES) {
+  test(`${surface}: a folded group with a Bash call that deletes is unfolded`, async ($, on) => {
+    setUp(on, ok)
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const ui = await $.ui.mount({ ...group([{ tool: 'Read', command: 'a.ts' }, { id: 'b1', tool: 'Bash', command: 'rm -rf dist' }]), surface })
+    expect(seen.at(-1)).toBe(true)
+    await ui.unmount()
+  })
+
+  test(`${surface}: a folded group of safe, unexplained calls stays folded`, async ($, on) => {
+    setUp(on, ok)
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const ui = await $.ui.mount({ ...group([{ tool: 'Read', command: 'rm -rf x' }, { id: 'b1', tool: 'Bash', command: 'ls' }]), surface })
+    expect(seen.at(-1)).toBe(false)
+    await ui.unmount()
+  })
+
+  test(`${surface}: a group unfolds once Haiku's summary of one of its Bash calls is back`, async ($, on) => {
+    const { clock, ids } = setUp(on, ok, '0: count the TODOs under src')
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    await clock.settle()
+    const ui = await $.ui.mount({ ...group([{ id: ids[0], tool: 'Bash', command: TODOS }]), surface })
+    expect(seen.at(-1)).toBe(true)
+    await ui.unmount()
+  })
+}
