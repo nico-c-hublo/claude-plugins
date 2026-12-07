@@ -205,9 +205,14 @@ test('a wide pane wraps a long line of code in its column rather than cutting it
   await $.tool.call({ tool: 'Bash', command: long, description: 'List the plugin' })
 
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120 }, surface: 'terminal' })
-  const code = await ui.find({ type: 'Code', text: /^cd \/Users\/someone\/projects\/.*plugins\/bash-lens$/ })
+  const code = await ui.find({ type: 'Code', text: /^cd \/Users\/someone\/projects\// })
   expect(code).toBeTruthy()
   expect(code!.props.wrap).not.toBe('truncate-end')
+  // Broken after a slash, to fit its column (55% of the pane less the gap): never mid-word.
+  const pieces = String(code!.props.source).split('\n')
+  expect(pieces.length).toBeGreaterThan(1)
+  for (const p of pieces.slice(0, -1)) expect(p).toMatch(/\/$/)
+  expect(pieces.join('').replace(/ /g, '')).toBe(long.replace(' && ls', '').replace(/ /g, ''))
   expect(await ui.find({ type: 'Code', text: /^&& ls$/ })).toBeTruthy()
   await ui.unmount()
 })
