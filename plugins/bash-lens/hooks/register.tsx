@@ -113,7 +113,7 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'bash-lens' }, async $ => {
     await $.ui.open({ id: PANE, title: TITLE })
-    return { text: 'Bash pane opened. Ctrl+X Tab moves the focus to it, the arrows scroll it.' }
+    return { text: 'Bash pane opened. Ctrl+X Tab moves the focus to it: the arrows scroll it, c copies the open command, o shows its full output, x collapses it.' }
   })
 
   // Under each Bash row of the transcript, the engine's row kept: what it deletes or rewrites, and
@@ -280,6 +280,16 @@ export const register: Register = (on, options) => {
     const list = (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
     const running = list.filter(c => c.status === 'running').length
     const newest = list[0]?.id
+    const isOpen = (call: BashCall) => (call.id === newest) !== flipped.includes(call.id)
+    // The open card nearest the top answers c, o and x while the pane holds the keyboard. One
+    // card only: two buttons of a plugin on one hotkey, the later wins. It draws them as
+    // "c: Copy command", so the keys show; the other open cards keep plain buttons.
+    const keyed = list.find(isOpen)?.id
+    const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})
+    const copy = async (call: BashCall) => {
+      const copied = await $.ui.copy({ text: call.command, surface: e.surface })
+      $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
+    }
     const kept = new Set(all.map(c => c.id))
     for (const id of parsed.keys()) if (!kept.has(id)) parsed.delete(id)
 
@@ -486,14 +496,21 @@ export const register: Register = (on, options) => {
         )
       const longest = Math.max(out.lines.length, err.lines.length, out.fullScreen?.length ?? 0)
       if (longest > outputLines)
-        rows.push(<Button key={`full-${call.id}`} label={isFull ? `Last ${outputLines} lines` : 'Full output'} onPress={() => toggleFull(call.id)} />)
+        rows.push(
+          <Button
+            key={`full-${call.id}`}
+            label={isFull ? `Last ${outputLines} lines` : 'Full output'}
+            dimColor
+            {...keys(call, 'o')}
+            onPress={() => toggleFull(call.id)}
+          />,
+        )
       return rows
     }
 
     const card = (call: BashCall) => {
-      const isOpen = (call.id === newest) !== flipped.includes(call.id)
       // Folded: the header alone, its icon under the open card's (border and padding).
-      if (!isOpen) {
+      if (!isOpen(call)) {
         return (
           <Box flexDirection="column" paddingLeft={1} hover={{ scope: scope(call.id), backgroundColor: 'subtle' }}>
             {header(call)}
@@ -538,8 +555,8 @@ export const register: Register = (on, options) => {
           {call.note !== '' && <Text color={call.status === 'denied' ? 'error' : 'warning'}>{call.note}</Text>}
           {output(call)}
           <Box gap={2} marginTop={1}>
-            <Button key={`copy-${call.id}`} label="Copy command" onPress={() => void $.ui.copy({ text: call.command, surface: e.surface })} />
-            <Button key={`fold-${call.id}`} label="Collapse" onPress={() => toggle(call.id)} />
+            <Button key={`copy-${call.id}`} label="Copy command" {...keys(call, 'c')} onPress={() => copy(call)} />
+            <Button key={`fold-${call.id}`} label="Collapse" dimColor {...keys(call, 'x')} onPress={() => toggle(call.id)} />
           </Box>
         </Box>
       )
