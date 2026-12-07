@@ -39,6 +39,8 @@ const LEAD: Partial<Record<Joiner, string>> = { or: 'if that failed: ', backgrou
 const OP: Record<Joiner, string> = { first: '', and: '&& ', or: '|| ', then: '', pipe: '| ', background: '& ' }
 // From this many columns the explanation sits beside the code rather than under it.
 const WIDE = 100
+// Between the code and what it does, when they sit side by side.
+const GAP = 2
 
 // The fallback's links between steps, when the code cannot be annotated line by line.
 const JOIN_TEXT: Record<Joiner, string> = {
@@ -280,7 +282,7 @@ export const register: Register = (on, options) => {
     const nestedRows = (items: Step[], pad: number): RenderChildren[] =>
       items.flatMap(s => [
         <Box flexDirection="column" paddingLeft={pad}>
-          <Text color="suggestion" wrap="truncate-end">{`↳ ${OP[s.joiner]}${s.text}`}</Text>
+          <Text color="suggestion">{`↳ ${OP[s.joiner]}${s.text}`}</Text>
           <Box flexDirection="column" paddingLeft={2}>
             {explanation(s, LEAD[s.joiner])}
           </Box>
@@ -289,15 +291,16 @@ export const register: Register = (on, options) => {
       ])
 
     // The laid-out command, each line with what it does: beside it when the pane is wide, under it
-    // otherwise. Lines that run nothing (do, done, a heredoc body) stay together as one block.
+    // otherwise. Lines that run nothing (do, done, a heredoc body) stay together as one block. Code
+    // is never cut: a line wider than its column goes on under itself, in the column.
     const annotated = (rows: Row[], ai: BashCall['ai']) => {
       const isWide = e.props.bodyColumns >= WIDE
-      // The card's border and padding take four columns.
-      const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)) + 2, Math.floor((width - 4) * 0.55))
+      // The card's border and padding take four columns, the gap between code and text two.
+      const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)), Math.floor((width - 4 - GAP) * 0.55))
       const out: RenderChildren[] = []
       let bare: string[] = []
       const flush = () => {
-        if (bare.length > 0) out.push(<Code source={bare.join('\n')} language="bash" wrap="truncate-end" />)
+        if (bare.length > 0) out.push(<Code source={bare.join('\n')} language="bash" />)
         bare = []
       }
       for (const [i, row] of rows.entries()) {
@@ -310,9 +313,9 @@ export const register: Register = (on, options) => {
         const said = ai?.[i]
         if (isWide) {
           out.push(
-            <Box flexDirection="row">
+            <Box flexDirection="row" gap={GAP}>
               <Box width={codeWidth} flexShrink={0}>
-                <Code source={row.code} language="bash" wrap="truncate-end" />
+                <Code source={row.code} language="bash" />
               </Box>
               <Box flexDirection="column" flexGrow={1} flexShrink={1}>
                 {explanation(row.step, lead, said)}

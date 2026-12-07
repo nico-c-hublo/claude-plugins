@@ -197,3 +197,17 @@ test('with the explanation off, the model is not asked', { options: { explain: '
   expect(await ui.find({ type: 'Text', text: /^change folder$/ })).toBeTruthy()
   await ui.unmount()
 })
+
+test('a wide pane wraps a long line of code in its column rather than cutting it', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const long = `cd /Users/someone/projects/${'a-long-folder-name/'.repeat(5)}plugins/bash-lens && ls`
+  await $.tool.call({ tool: 'Bash', command: long, description: 'List the plugin' })
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120 }, surface: 'terminal' })
+  const code = await ui.find({ type: 'Code', text: /^cd \/Users\/someone\/projects\/.*plugins\/bash-lens$/ })
+  expect(code).toBeTruthy()
+  expect(code!.props.wrap).not.toBe('truncate-end')
+  expect(await ui.find({ type: 'Code', text: /^&& ls$/ })).toBeTruthy()
+  await ui.unmount()
+})
