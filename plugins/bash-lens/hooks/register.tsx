@@ -113,7 +113,7 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'bash-lens' }, async $ => {
     await $.ui.open({ id: PANE, title: TITLE })
-    return { text: 'Bash pane opened. Ctrl+X Tab moves the focus to it: the arrows scroll it, c copies the open command, o shows its full output, x collapses it.' }
+    return { text: 'Bash pane opened. Ctrl+X Tab moves the focus to it: the arrows scroll it, c copies the open command, o shows its full output, x collapses it, b goes back to the main conversation from a subagent view.' }
   })
 
   // Under each Bash row of the transcript, the engine's row kept: what it deletes or rewrites, and
@@ -418,6 +418,12 @@ export const register: Register = (on, options) => {
         ))
     }
 
+    // Puts the agent's transcript in the main view, as /tasks does; the pane then follows it.
+    const openAgent = async (agentId: string) => {
+      const shown = await $.ui.view({ agentId })
+      if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
+    }
+
     // One row, shared by the open and the folded card: status, time, who, what, and what went wrong.
     const header = (call: BashCall) => {
       const time = elapsed((call.endedAt ?? now) - call.startedAt)
@@ -426,35 +432,74 @@ export const register: Register = (on, options) => {
       // its task in the open card.
       const agentType = call.agentId ? (labels[call.agentId] ?? 'subagent').split(': ')[0]! : null
       const flag = analysis(call.id, call.command).danger
-      return (
-        <Button key={`head-${call.id}`} plain label={`${title} · ${time}`} onPress={() => toggle(call.id)}>
-          <Box flexDirection="row" gap={1}>
-            <Text color={TONE[call.status]} bold>
-              {ICON[call.status]}
-            </Text>
-            <Box width={6} flexShrink={0} justifyContent="flex-end">
-              <Text dimColor>{time}</Text>
-            </Box>
-            {agentType !== null && (
-              <Box flexShrink={0}>
-                <Text color="suggestion">{`⑂ ${agentType}`}</Text>
-              </Box>
-            )}
-            <Box flexGrow={1} flexShrink={1}>
-              <Text bold wrap="truncate-end">
-                {title}
-              </Text>
-            </Box>
-            {call.exitCode !== null && call.exitCode !== 0 && (
+      const status = [
+        <Text color={TONE[call.status]} bold>
+          {ICON[call.status]}
+        </Text>,
+        <Box width={6} flexShrink={0} justifyContent="flex-end">
+          <Text dimColor>{time}</Text>
+        </Box>,
+      ]
+      const tag = <Text color="suggestion">{`⑂ ${agentType}`}</Text>
+      const what = [
+        <Box flexGrow={1} flexShrink={1}>
+          <Text bold wrap="truncate-end">
+            {title}
+          </Text>
+        </Box>,
+        ...(call.exitCode !== null && call.exitCode !== 0
+          ? [
               <Box flexShrink={0}>
                 <Text color="error">{`exit ${call.exitCode}`}</Text>
-              </Box>
-            )}
-            {flag !== null && (
+              </Box>,
+            ]
+          : []),
+        ...(flag !== null
+          ? [
               <Box flexShrink={0}>
                 <Text color="error" bold>{`▲ ${flag}`}</Text>
-              </Box>
-            )}
+              </Box>,
+            ]
+          : []),
+      ]
+      const label = `${title} · ${time}`
+      // The tag opens the agent's conversation. A card holds no button, so on such a row the
+      // status and the title are buttons of their own on each side of it, both folding the card.
+      // Each is labelled with its own part only: VS Code and the mobile apps draw the labels alone.
+      // The title's column stretches its card, so exit and ▲ stay at the right edge as on other
+      // rows. In that agent's own view the tag would open what is already open: it stays text there.
+      if (agentType !== null && call.agentId !== viewAgent) {
+        const agentId = call.agentId!
+        return (
+          <Box flexDirection="row" gap={1}>
+            <Box flexShrink={0}>
+              <Button key={`head-${call.id}`} plain label={`${ICON[call.status]} ${time}`} onPress={() => toggle(call.id)}>
+                <Box flexDirection="row" gap={1}>
+                  {status}
+                </Box>
+              </Button>
+            </Box>
+            <Box flexShrink={0}>
+              <Button key={`agent-${call.id}`} plain label={`Open ${agentType}'s conversation`} onPress={() => openAgent(agentId)}>
+                {tag}
+              </Button>
+            </Box>
+            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+              <Button key={`title-${call.id}`} plain label={title} onPress={() => toggle(call.id)}>
+                <Box flexDirection="row" gap={1}>
+                  {what}
+                </Box>
+              </Button>
+            </Box>
+          </Box>
+        )
+      }
+      return (
+        <Button key={`head-${call.id}`} plain label={label} onPress={() => toggle(call.id)}>
+          <Box flexDirection="row" gap={1}>
+            {status}
+            {agentType !== null && <Box flexShrink={0}>{tag}</Box>}
+            {what}
           </Box>
         </Button>
       )
@@ -563,16 +608,40 @@ export const register: Register = (on, options) => {
     }
 
     const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
-    // The summary stays on top; the cards scroll under it.
+    const summary = (
+      <Text dimColor wrap="truncate-end">
+        {list.length === 0
+          ? viewAgent
+            ? `No shell commands from ${who} yet.`
+            : 'No shell commands yet. They show here as Claude and its subagents run them.'
+          : `${list.length} command${list.length === 1 ? '' : 's'} · ${who}${running > 0 ? ` · ${running} running` : ''} · newest first`}
+      </Text>
+    )
+    // The summary stays on top; the cards scroll under it. In a subagent's view, the way back
+    // beside it: the prompt's next Enter goes to that agent until the view moves back.
     return (
       <Box flexDirection="column" width={width}>
-        <Text dimColor wrap="truncate-end">
-          {list.length === 0
-            ? viewAgent
-              ? `No shell commands from ${who} yet.`
-              : 'No shell commands yet. They show here as Claude and its subagents run them.'
-            : `${list.length} command${list.length === 1 ? '' : 's'} · ${who}${running > 0 ? ` · ${running} running` : ''} · newest first`}
-        </Text>
+        {viewAgent ? (
+          <Box flexDirection="row" gap={2}>
+            <Box flexGrow={1} flexShrink={1}>
+              {summary}
+            </Box>
+            <Box flexShrink={0}>
+              <Button
+                key="back"
+                label="Back to main"
+                plain
+                hotkey="b"
+                onPress={async () => {
+                  const shown = await $.ui.view({})
+                  if (shown.deny) $.ui.toast(`Not back: ${shown.deny}`)
+                }}
+              />
+            </Box>
+          </Box>
+        ) : (
+          summary
+        )}
         {list.length > 0 && (
           <Box flexDirection="column" overflowY="scroll">
             {list.map(card)}

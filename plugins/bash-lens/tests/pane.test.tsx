@@ -121,6 +121,70 @@ test("a subagent's open command names its task", async ($, on) => {
   await ui.unmount()
 })
 
+test("pressing a subagent's tag opens its conversation; the status and the title still fold the card", async ($, on) => {
+  const { ids } = setUp(on, command => ({ result: { stdout: `out of ${command}\n`, stderr: '', interrupted: false } }))
+  const viewed: (string | undefined)[] = []
+  const toasts: string[] = []
+  let deny: string | undefined
+  on('ui.view', (_, e) => {
+    viewed.push((e as { agentId?: string }).agentId)
+    return { value: (deny ? { deny } : {}) as never }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push((e as { text: string }).text)
+    return { value: undefined as never }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls src', description: 'List the sources', agentId: 'ag1' })
+  await $.tool.call({ tool: 'Bash', command: 'echo done', description: 'Newest' })
+  const [fromAgent, newest] = ids as [string, string]
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // Claude's own command has no tag to press.
+  expect(await ui.find({ key: `agent-${newest}` })).toBeFalsy()
+  await ui.press({ key: `agent-${fromAgent}` })
+  expect(viewed).toEqual(['ag1'])
+  expect(toasts).toEqual([])
+  // The press opened the conversation, not the card.
+  expect(await ui.find({ type: 'Text', text: /^out of ls src$/ })).toBeFalsy()
+  await ui.press({ key: `title-${fromAgent}` })
+  expect(await ui.find({ type: 'Text', text: /^out of ls src$/ })).toBeTruthy()
+  await ui.press({ key: `head-${fromAgent}` })
+  expect(await ui.find({ type: 'Text', text: /^out of ls src$/ })).toBeFalsy()
+
+  deny = 'no agent holds the id'
+  await ui.press({ key: `agent-${fromAgent}` })
+  expect(toasts).toEqual(['Not opened: no agent holds the id'])
+  await ui.unmount()
+
+  // In that agent's own view the tag is text again: it would open what is open. Back to main,
+  // on b, returns to the main conversation.
+  deny = undefined
+  const agentView = await $.ui.mount({ ...PANE, props: { ...PANE.props, view: { agentId: 'ag1' } }, surface: 'terminal' })
+  expect(await agentView.find({ type: 'Text', text: /^⑂ Explore$/ })).toBeTruthy()
+  expect(await agentView.find({ key: `agent-${fromAgent}` })).toBeFalsy()
+  expect((await agentView.find({ key: 'back' }))?.props).toMatchObject({ label: 'Back to main', hotkey: 'b' })
+  await agentView.press({ key: 'back' })
+  expect(viewed).toEqual(['ag1', 'ag1', undefined])
+  await agentView.unmount()
+})
+
+test("each part of a subagent's row is labelled with its own text only, for surfaces that draw labels alone", async ($, on) => {
+  const { ids } = setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls src', description: 'List the sources', agentId: 'ag1' })
+  const [id] = ids as [string]
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const label = async (key: string) => ((await ui.find({ key }))?.props as { label?: string }).label
+  expect(await label(`head-${id}`)).toMatch(/^✓ \d/)
+  expect(await label(`agent-${id}`)).toBe("Open Explore's conversation")
+  expect(await label(`title-${id}`)).toBe('List the sources')
+  // No back button in the main view.
+  expect(await ui.find({ key: 'back' })).toBeFalsy()
+  await ui.unmount()
+})
+
 test('a wide pane shows each line of code beside what it does', async ($, on) => {
   setUp(on, () => ({ result: { stdout: '3\n', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
