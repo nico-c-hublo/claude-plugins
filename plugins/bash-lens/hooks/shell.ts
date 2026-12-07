@@ -3,7 +3,7 @@
 // ($(...), backticks, ( ... ), bash -c '...', xargs CMD, find -exec CMD ;).
 // It never runs anything and never fails: what it cannot read stays one opaque word.
 
-import { describeSimple, describeRedirect } from './glossary'
+import { describeParts, describeRedirect } from './glossary'
 
 // How a command is joined to the one before it.
 export type Joiner = 'first' | 'and' | 'or' | 'then' | 'pipe' | 'background'
@@ -13,7 +13,11 @@ export type Step = {
   joiner: Joiner
   // The command as written (redirections included), on one line.
   text: string
-  // What it does, in plain words.
+  // What it does, in plain words, keyword prefixes (if, while) included: the line beside its code.
+  what: string
+  // Each flag it knows, explained ("-r: in folders, recursively").
+  flags: string[]
+  // what and flags on one line, flags in brackets.
   explain: string
   // Redirections and other notes, each already explained.
   notes: string[]
@@ -24,6 +28,12 @@ export type Step = {
 type Word = { raw: string; value: string; subs: string[] }
 type Simple = { words: Word[]; redirects: string[] }
 type Token = { kind: 'word'; word: Word } | { kind: 'op'; op: string } | { kind: 'redir'; text: string; target?: Word }
+
+// A step's one-line explanation, from what it does and its flags.
+const explainOf = (what: string, flags: string[]) => (flags.length > 0 ? `${what} (${flags.join('; ')})` : what)
+
+// The same step, saying something else of what it does.
+const withWhat = (s: Step, what: string): Step => ({ ...s, what, explain: explainOf(what, s.flags) })
 
 const OPERATORS = ['&&', '||', ';;', '|&', '|', ';', '&', '\n']
 
@@ -258,6 +268,8 @@ export const explainScript = (src: string, depth = 0): Step[] => {
           depth,
           joiner,
           text: `for ${name} in ${list.join(' ')}`,
+          what: `repeat the commands below once for each item, as $${name}`,
+          flags: [],
           explain: `repeat the commands below once for each item, as $${name}`,
           notes: [],
           nested: subs.flatMap(s => explainScript(s, depth + 1)),
@@ -289,11 +301,14 @@ export const explainScript = (src: string, depth = 0): Step[] => {
         j++
       }
       const text = renderTokens(inner)
+      const what = t.op === '(' ? 'run these in a subshell (a cd or variable inside stays inside)' : 'run these as one group'
       steps.push({
         depth,
         joiner,
         text: t.op === '(' ? `( ${text} )` : `{ ${text}; }`,
-        explain: t.op === '(' ? 'run these in a subshell (a cd or variable inside stays inside)' : 'run these as one group',
+        what,
+        flags: [],
+        explain: what,
         notes: [],
         nested: explainScript(text, depth + 1),
       })
@@ -342,19 +357,21 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
   while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]!.raw)) assigns.push(words[k++]!.raw.split('=')[0]!)
   for (const w of words) for (const s of w.subs) nested.push(...explainScript(s, depth + 1).map(markSub))
 
-  let explain: string
+  let what: string
+  let flags: string[] = []
   const values = words.slice(k).map(w => w.value)
   if (values.length === 0) {
-    explain = assigns.length > 0 ? `set ${assigns.map(a => `$${a}`).join(', ')}` : 'redirect only'
+    what = assigns.length > 0 ? `set ${assigns.map(a => `$${a}`).join(', ')}` : 'redirect only'
   } else {
-    explain = describeSimple(values)
+    ;({ what, flags } = describeParts(values))
     const name = basename(values[0]!)
     const wrap = WRAPPERS[name]
     if (wrap) {
       const at = wrap.skip(values.slice(1))
       if (at >= 0) {
         const inner = values.slice(1 + at)
-        explain = `run the command below ${wrap.explain}`
+        what = `run the command below ${wrap.explain}`
+        flags = []
         nested.unshift(...explainScript(quoteAll(inner), depth + 1))
       }
     } else if (SHELLS.has(name)) {
@@ -362,13 +379,14 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
       const lc = values.findIndex(v => /^-[a-z]*c[a-z]*$/.test(v) && v !== '-c')
       const at = c >= 0 ? c : lc
       if (at >= 0 && values[at + 1] !== undefined) {
-        explain = `run a ${name} script given inline`
+        what = `run a ${name} script given inline`
+        flags = []
         nested.unshift(...explainScript(values[at + 1]!, depth + 1))
       }
     } else if (name === 'xargs') {
       const at = xargsCommandAt(values)
       if (at > 0) {
-        explain = `${explain}: run the command below once per input line/batch, with the input as its arguments`
+        what = `${what}: run the command below once per input line/batch, with the input as its arguments`
         nested.unshift(...explainScript(quoteAll(values.slice(at)), depth + 1))
       }
     } else if (name === 'find') {
@@ -376,7 +394,7 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
       if (at >= 0) {
         const end = values.findIndex((v, i) => i > at && (v === ';' || v === '+'))
         const inner = values.slice(at + 1, end === -1 ? undefined : end)
-        nested.unshift(...explainScript(quoteAll(inner), depth + 1).map(s => ({ ...s, explain: `${s.explain} (on each match, {} = the file)` })))
+        nested.unshift(...explainScript(quoteAll(inner), depth + 1).map(s => withWhat(s, `${s.what} on each match ({} = the file)`)))
       }
     } else if (name === 'watch') {
       const at = values.findIndex((v, i) => i > 0 && !v.startsWith('-') && !/^\d/.test(v))
@@ -387,11 +405,12 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
   }
   if (assigns.length > 0 && values.length > 0) notes.unshift(`with ${assigns.map(a => `$${a}`).join(', ')} set for this command`)
 
-  return { depth, joiner, text, explain: [...pre, explain].join(' '), notes, nested }
+  what = [...pre, what].join(' ')
+  return { depth, joiner, text, what, flags, explain: explainOf(what, flags), notes, nested }
 }
 
 const markSub = (s: Step): Step =>
-  s.joiner === 'first' ? { ...s, explain: `${s.explain}  ↳ its output is used in place of $(…)` } : s
+  s.joiner === 'first' ? withWhat(s, `${s.what}, used in place of $(…)`) : s
 
 const xargsCommandAt = (values: string[]): number => {
   const withArg = new Set(['-I', '-n', '-P', '-L', '-d', '-s', '-E', '-a'])
@@ -518,3 +537,86 @@ export const pretty = (src: string): string => {
 
 // How tangled a command is: the number of commands in it, nested ones included.
 export const countSteps = (steps: Step[]): number => steps.reduce((n, s) => n + 1 + countSteps(s.nested), 0)
+
+// The first word in capitals the glossary gave a step, nested ones included: what a folded row
+// flags as destructive. Null when the command deletes, forces, rewrites, discards or merges nothing.
+const DANGER = /\b(DELETE|FORCE|REWRITE|DISCARD|MERGE)\b/
+
+export const danger = (steps: Step[]): string | null => {
+  for (const s of steps) {
+    const found = DANGER.exec(s.explain)?.[1] ?? danger(s.nested)
+    if (found) return found
+  }
+  return null
+}
+
+// One line of the laid-out command and the step it runs; null for a line that runs nothing of its
+// own: a keyword (do, then, fi, done), a comment, a heredoc body.
+export type Row = { code: string; step: Step | null }
+
+const BARE = new Set(['do', 'then', 'else', 'fi', 'done', 'esac', ';;'])
+const GROUPS = new Set(['(', ')', '{', '}'])
+const LEADS = new Set(['if', 'elif', 'while', 'until', '!'])
+const LEAD_OPS = new Set(['&&', '||', '|', '|&'])
+
+// A line's command words and redirections up to its first operator, written as Step.text writes them.
+const lineText = (tokens: Token[]): string => {
+  const words: string[] = []
+  const redirects: string[] = []
+  for (const t of tokens) {
+    if (t.kind === 'op') break
+    if (t.kind === 'word') words.push(t.word.raw)
+    else redirects.push(t.target ? `${t.text}${t.target.raw}` : t.text)
+  }
+  return [...words, ...redirects].join(' ')
+}
+
+// The laid-out command (pretty) line by line, each line beside the top-level step it runs. Null when
+// a line and the steps do not agree one to one (a & b on one line, a ( ... ) group, a $( ... ) over
+// several lines): the caller then shows the code and the steps apart, never a step beside the
+// wrong line.
+export const annotate = (src: string): Row[] | null => {
+  const steps = explainScript(src)
+  const rows: Row[] = []
+  let k = 0
+  let heredoc: string | null = null
+  for (const code of pretty(src).split('\n')) {
+    if (heredoc !== null) {
+      rows.push({ code, step: null })
+      if (code.trim() === heredoc) heredoc = null
+      continue
+    }
+    const body = code.trim()
+    if (body === '' || body.startsWith('#')) {
+      rows.push({ code, step: null })
+      continue
+    }
+    let tokens = tokenize(body)
+    if (tokens[0]?.kind === 'op' && LEAD_OPS.has(tokens[0].op)) tokens = tokens.slice(1)
+    const first = tokens[0]
+    if (first?.kind === 'word' && BARE.has(first.word.raw)) {
+      // done < list.txt: the loop's redirection is read as a step of its own.
+      const rest = lineText(tokens.slice(1))
+      const step = rest !== '' && steps[k]?.text === rest ? steps[k++]! : null
+      rows.push({ code, step })
+      continue
+    }
+    if (first?.kind === 'op' && GROUPS.has(first.op)) {
+      if (tokens.length > 1) return null
+      rows.push({ code, step: null })
+      continue
+    }
+    while (tokens[0]?.kind === 'word' && LEADS.has(tokens[0].word.raw)) tokens = tokens.slice(1)
+    const text = lineText(tokens)
+    const step = steps[k]
+    if (text === '' || !step || step.text !== text) return null
+    rows.push({ code, step })
+    k++
+    const opener = tokens.find(t => t.kind === 'redir' && /<<-?$/.test(t.text) && !t.text.includes('<<<'))
+    if (opener?.kind === 'redir' && opener.target) heredoc = opener.target.value
+  }
+  return k === steps.length ? rows : null
+}
+
+// A step's flags and redirections on one line, each "-r in folders, recursively".
+export const details = (s: Step): string => [...s.flags, ...s.notes].map(x => x.replace(': ', ' ')).join(' · ')

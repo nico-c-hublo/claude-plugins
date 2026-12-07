@@ -20,8 +20,9 @@ export type BashCall = {
   note: string
   // The output file of a command run in the background, polled while it grows.
   backgroundPath: string | null
-  // Haiku's explanation, one step per line; null when not asked or not back yet.
-  ai: string | null
+  // Haiku's explanation by line of the laid-out command (0-based, as pretty() splits it);
+  // null when not asked, not back yet, or not numbered.
+  ai: Record<number, string> | null
 }
 
 declare module 'claude-code' {

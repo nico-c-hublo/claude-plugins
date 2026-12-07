@@ -1,10 +1,10 @@
 {
   "name": "bash-lens",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "author": {
     "name": "nico-c-hublo"
   },
-  "description": "A live pane of every shell command Claude and its subagents run: what it is for, the command laid out to read, each step explained, and its output as the terminal would show it.",
+  "description": "A live pane of every shell command Claude and its subagents run: what it is for, the command laid out to read with each line explained, and its output as the terminal would show it.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "openAtStart": {

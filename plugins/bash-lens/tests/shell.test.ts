@@ -1,7 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
-import { countSteps, explainScript, pretty } from '../hooks/shell'
+import { annotate, countSteps, danger, details, explainScript, pretty } from '../hooks/shell'
 import { plain, render } from '../hooks/screen'
+import { MAX_LINES, parse, prompt } from '../hooks/explain'
 
 // The breakdown: commands split where the shell splits them, joined as the shell joins them.
 
@@ -90,4 +91,100 @@ test('256 and true colours, bold and links', async () => {
   expect(line!.map(s => s.text)).toEqual(['red', ' ', 'blue', ' link'])
   expect(line![0]).toEqual({ text: 'red', bold: true, fg: '#ff0000' })
   expect(line![2]!.fg).toBe('#0080ff')
+})
+
+test('danger names the first destructive word, nested steps included', async () => {
+  expect(danger(explainScript('rm -rf dist'))).toBe('DELETE')
+  expect(danger(explainScript('git push --force origin main'))).toBe('FORCE')
+  expect(danger(explainScript('find . -name "*.tmp" -exec rm {} \;'))).toBe('DELETE')
+  expect(danger(explainScript('git reset --hard HEAD~1'))).toBe('DISCARD')
+  expect(danger(explainScript('ls -la && git status'))).toBeNull()
+})
+
+// Each line of the laid-out command beside the step it runs.
+
+const lines = (rows: ReturnType<typeof annotate>) => rows?.map(r => [r.code, r.step?.text ?? null])
+
+test('annotate puts each step beside its line', async () => {
+  const rows = annotate('cd /a && grep -rn x src 2>/dev/null | head -20')
+  expect(lines(rows)).toEqual([
+    ['cd /a', 'cd /a'],
+    ['&& grep -rn x src 2>/dev/null', 'grep -rn x src 2>/dev/null'],
+    ['| head -20', 'head -20'],
+  ])
+})
+
+test('annotate leaves loop and if keywords without a step', async () => {
+  expect(lines(annotate('for f in *.ts; do wc -l $f; done'))).toEqual([
+    ['for f in *.ts', 'for f in *.ts'],
+    ['do', null],
+    ['  wc -l $f', 'wc -l $f'],
+    ['done', null],
+  ])
+  expect(lines(annotate('if grep -q x f; then echo yes; else echo no; fi'))).toEqual([
+    ['if grep -q x f', 'grep -q x f'],
+    ['then', null],
+    ['  echo yes', 'echo yes'],
+    ['else', null],
+    ['  echo no', 'echo no'],
+    ['fi', null],
+  ])
+})
+
+test('annotate leaves heredoc bodies and comments without a step', async () => {
+  expect(lines(annotate("cat > f.txt <<'EOF'\nrm -rf /\nEOF\nls"))).toEqual([
+    ["cat > f.txt <<'EOF'", "cat >f.txt <<'EOF'"],
+    ['rm -rf /', null],
+    ['EOF', null],
+    ['ls', 'ls'],
+  ])
+  expect(lines(annotate('# list them\nls'))).toEqual([
+    ['# list them', null],
+    ['ls', 'ls'],
+  ])
+})
+
+test('annotate gives up where lines and steps do not match one to one', async () => {
+  expect(annotate('( cd x; ls )')).toBeNull()
+  expect(annotate('sleep 1 & echo hi')).toBeNull()
+})
+
+test('a step says what it does apart from its flags and redirections', async () => {
+  const [grep] = explainScript('grep -rn TODO src 2>/dev/null')
+  expect(grep!.what).toBe('search text for a pattern')
+  expect(grep!.flags).toEqual(['-r: in folders, recursively', '-n: show line numbers'])
+  expect(details(grep!)).toBe('-r in folders, recursively · -n show line numbers · 2>/dev/null discard errors')
+  const [, then] = explainScript('if true; then ls -a; fi')
+  expect(then!.what).toBe('then list files')
+})
+
+test('commands agents commonly run are annotated, not left to the fallback', async () => {
+  const commands = [
+    'cd /repo && git diff --stat main...HEAD',
+    'grep -rn "TODO" src --include=*.ts | wc -l',
+    'pnpm nx test api --skip-nx-cache 2>&1 | tail -40',
+    'find . -name "*.test.ts" -not -path "*/node_modules/*" | head -20',
+    'git add -A && git commit -m "fix: handle empty list" && git push -u origin HEAD',
+    'for f in src/*.ts; do echo "== $f"; wc -l "$f"; done',
+    'if [ -f package.json ]; then jq .scripts package.json; else echo none; fi',
+    'gh pr checks 25 2>&1 || true',
+    'echo "branch: $(git rev-parse --abbrev-ref HEAD)"',
+    'git ls-files | xargs -I{} wc -l {} | sort -n | tail -5',
+    'export FOO=1; node scripts/run.js --dry-run',
+    'while read -r l; do echo "$l"; done < list.txt',
+    'timeout 60 pnpm vitest run src/a.test.ts',
+    'git diff HEAD~1 -- src/ \\\n  | grep "^+" \\\n  | head',
+  ]
+  for (const command of commands) expect([command, annotate(command) !== null]).toEqual([command, true])
+})
+
+test("parse reads Haiku's numbered lines, 0-based, and drops the rest", () => {
+  expect(parse('1: a\nbruit\n3) c\n9: hors bornes', 3)).toEqual({ 0: 'a', 2: 'c' })
+  expect(parse('0: none\n2. b', 3)).toEqual({ 1: 'b' })
+})
+
+test('prompt numbers the laid-out lines from 1, at most 40', () => {
+  expect(prompt('', 'cd a && ls')).toMatch(/\(none\)[\s\S]*\n1: cd a\n2: && ls$/)
+  const long = Array.from({ length: 45 }, (_, i) => `echo ${i}`).join('\n')
+  expect(prompt('d', long)).toMatch(new RegExp(`\\n${MAX_LINES}: echo 39\\n\\(5 more lines not shown\\)$`))
 })
