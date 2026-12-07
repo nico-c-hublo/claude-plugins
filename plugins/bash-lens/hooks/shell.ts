@@ -620,3 +620,30 @@ export const annotate = (src: string): Row[] | null => {
 
 // A step's flags and redirections on one line, each "-r in folders, recursively".
 export const details = (s: Step): string => [...s.flags, ...s.notes].map(x => x.replace(': ', ' ')).join(' · ')
+
+// A line of code cut to fit `width` columns, at a space or after a `/` rather than mid-word, each
+// following piece indented two past the line's own indent. A word longer than the room is cut
+// where the room ends. Only for drawing: the command itself is never changed.
+export const breakLine = (line: string, width: number): string => {
+  if (line.length <= width || width < 12) return line
+  const pad = ' '.repeat(line.length - line.trimStart().length + 2)
+  const out: string[] = []
+  let rest = line
+  let room = width
+  while (rest.length > room) {
+    const space = rest.lastIndexOf(' ', room)
+    const slash = rest.lastIndexOf('/', room - 1)
+    // A break too near the start would leave a stub of a line: cut at the edge instead.
+    const floor = Math.floor(room / 3)
+    let cut: number
+    let next: number
+    if (space >= floor && space + 1 >= slash + 1) [cut, next] = [space, space + 1]
+    else if (slash >= floor) [cut, next] = [slash + 1, slash + 1]
+    else [cut, next] = [room, room]
+    out.push(rest.slice(0, cut).trimEnd())
+    rest = pad + rest.slice(next).trimStart()
+    room = width
+  }
+  out.push(rest)
+  return out.join('\n')
+}

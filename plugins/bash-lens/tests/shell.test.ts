@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { annotate, countSteps, danger, details, explainScript, pretty } from '../hooks/shell'
+import { annotate, breakLine, countSteps, danger, details, explainScript, pretty } from '../hooks/shell'
 import { plain, render } from '../hooks/screen'
 import { MAX_LINES, parse, prompt } from '../hooks/explain'
 
@@ -187,4 +187,24 @@ test('prompt numbers the laid-out lines from 1, at most 40', () => {
   expect(prompt('', 'cd a && ls')).toMatch(/\(none\)[\s\S]*\n1: cd a\n2: && ls$/)
   const long = Array.from({ length: 45 }, (_, i) => `echo ${i}`).join('\n')
   expect(prompt('d', long)).toMatch(new RegExp(`\\n${MAX_LINES}: echo 39\\n\\(5 more lines not shown\\)$`))
+})
+
+test('breakLine cuts a long line at a space or after a slash, never mid-word', () => {
+  expect(breakLine('ls -la', 40)).toBe('ls -la')
+  const line = 'ls -la /private/tmp/claude-501/s/241131215744/scratchpad/trial/work/sub/x.ts /private/tmp/y.ts'
+  const broken = breakLine(line, 40)
+  const parts = broken.split('\n')
+  expect(parts.length).toBeGreaterThan(1)
+  for (const p of parts) expect(p.length).toBeLessThanOrEqual(40)
+  // Each piece but the last ends at a word or path boundary.
+  for (const p of parts.slice(0, -1)) expect(p).toMatch(/(\/|[^ ])$/)
+  expect(parts[0]).toBe('ls -la /private/tmp/claude-501/s/')
+  // Following pieces sit two past the line's indent; joined back, nothing is lost.
+  expect(parts[1]).toMatch(/^ {2}\S/)
+  expect(parts.join('').replace(/ /g, '')).toBe(line.replace(/ /g, ''))
+  expect(breakLine('  echo aaaa bbbb cccc dddd eeee ffff', 16).split('\n')[1]).toMatch(/^ {4}\S/)
+})
+
+test('breakLine cuts at the edge a word longer than the room', () => {
+  expect(breakLine('x'.repeat(30), 12).split('\n').map(p => p.trim().length)).toEqual([12, 10, 8])
 })

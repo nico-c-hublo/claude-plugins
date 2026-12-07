@@ -12,7 +12,8 @@ export const EXPLAIN_SYSTEM =
   'The command comes laid out with its lines numbered. ' +
   'Answer one line per numbered line that does something, as "N: <what it does and why it matters here>", at most 14 words. ' +
   'Do not repeat the command. Skip lines that are only keywords. Cover a nested script in its line\'s answer. ' +
-  'Name anything destructive or that writes outside the project. Plain text.'
+  'Name anything destructive or that writes outside the project; ' +
+  'say nothing of safety otherwise (no "read-only", "harmless" or "nothing is modified"). Plain text.'
 
 // The lines numbered from 1, as the rows of the pane count them from 0.
 export const lines = (command: string): string[] => pretty(command).split('\n').slice(0, MAX_LINES)

@@ -4,7 +4,7 @@ import type { Register, RenderChildren } from 'claude-code'
 import type { BashCall, CallStatus } from '../types'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import { render, type Line } from './screen'
-import { annotate, countSteps, danger, details, explainScript, pretty, type Joiner, type Row, type Step } from './shell'
+import { annotate, breakLine, countSteps, danger, details, explainScript, pretty, type Joiner, type Row, type Step } from './shell'
 
 const PANE = 'bash-lens'
 const TITLE = 'Bash'
@@ -292,15 +292,17 @@ export const register: Register = (on, options) => {
 
     // The laid-out command, each line with what it does: beside it when the pane is wide, under it
     // otherwise. Lines that run nothing (do, done, a heredoc body) stay together as one block. Code
-    // is never cut: a line wider than its column goes on under itself, in the column.
+    // is never cut: a line wider than its column goes on under itself, in the column, broken at a
+    // space or after a slash.
     const annotated = (rows: Row[], ai: BashCall['ai']) => {
       const isWide = e.props.bodyColumns >= WIDE
       // The card's border and padding take four columns, the gap between code and text two.
       const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)), Math.floor((width - 4 - GAP) * 0.55))
+      const fullWidth = width - 4
       const out: RenderChildren[] = []
       let bare: string[] = []
       const flush = () => {
-        if (bare.length > 0) out.push(<Code source={bare.join('\n')} language="bash" />)
+        if (bare.length > 0) out.push(<Code source={bare.map(l => breakLine(l, fullWidth)).join('\n')} language="bash" />)
         bare = []
       }
       for (const [i, row] of rows.entries()) {
@@ -315,7 +317,7 @@ export const register: Register = (on, options) => {
           out.push(
             <Box flexDirection="row" gap={GAP}>
               <Box width={codeWidth} flexShrink={0}>
-                <Code source={row.code} language="bash" />
+                <Code source={breakLine(row.code, codeWidth)} language="bash" />
               </Box>
               <Box flexDirection="column" flexGrow={1} flexShrink={1}>
                 {explanation(row.step, lead, said)}
@@ -324,7 +326,7 @@ export const register: Register = (on, options) => {
           )
         } else {
           out.push(
-            <Code source={row.code} language="bash" />,
+            <Code source={breakLine(row.code, fullWidth)} language="bash" />,
             <Box flexDirection="column" paddingLeft={5}>
               {explanation(row.step, lead, said)}
             </Box>,
