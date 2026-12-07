@@ -1,6 +1,8 @@
 {
   "name": "nico-c",
-  "owner": { "name": "nico-c-hublo" },
+  "owner": {
+    "name": "nico-c-hublo"
+  },
   "description": "Claude Code plugins (mods and skills) by nico-c-hublo.",
   "plugins": [
     {
@@ -17,6 +19,11 @@
       "name": "vetting",
       "source": "./plugins/vetting",
       "description": "Vets a plugin, extension, mod, agent skill, MCP server or package for malware, backdoors and data leakage before you install it, without running any of it."
+    },
+    {
+      "name": "bash-lens",
+      "source": "./plugins/bash-lens",
+      "description": "A live pane of every shell command Claude and its subagents run: what it is for, the command laid out to read, each step explained, and its output as the terminal would show it."
     }
   ]
 }

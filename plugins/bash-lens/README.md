@@ -1,0 +1,46 @@
+# bash-lens
+
+A live pane beside the transcript that shows every shell command Claude and its subagents run, laid out so you can follow along.
+
+For each command, newest first:
+
+- **What it is for**: the agent's own description, who ran it (`main`, or the subagent's type and task), how long it took, and its exit code.
+- **The command, laid out to read**: syntax-highlighted, one command per line, with `&&`, `||` and `|` at the start of the line they join, and loop bodies indented.
+- **Steps**: each command it is made of, in order, explained in plain words. Flags are spelled out (`-rn` becomes "-r: in folders, recursively; -n: show line numbers"), redirections too (`2>/dev/null`: discard errors), and so is how each step joins the next ("only if that succeeded", "its output is piped into"). Nested scripts are explained one level deeper: `$(...)`, backticks, `( ... )`, `bash -c '...'`, `xargs CMD`, `find -exec CMD`, `timeout` / `env` / `sudo` wrappers. Words that delete or rewrite (`rm`, `git reset --hard`, `push --force`) are in capitals.
+- **Explained by Haiku** (optional): for commands of three steps or more, or with a nested script, Haiku writes one line per step on what it does and why it matters. It arrives a moment after the command starts and never delays it.
+- **Output**: what the command printed, replayed through a small terminal emulator, so you see the screen it left rather than raw escape codes. Colours are kept; a spinner or progress bar redrawn with `\r` shows its last frame; a menu redrawn with cursor moves shows its final selection; a full-screen app (alternate screen) shows its last frame on its own. Errors (stderr) are shown apart, in red. Long output shows its last lines, with a **Full output** button.
+
+Only the newest command is open; the others fold to one line. Press a header to open or fold it. When you open a subagent's transcript from `/tasks`, the pane follows it and shows that agent's commands only.
+
+Output arrives when the command ends: Claude Code gives a mod no stream of a running foreground command. A command run in the background is different: its output file is read again every 2 seconds for up to 30 minutes.
+
+## Use
+
+The pane opens when a session starts, docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise. `/bash-lens` opens it again after you close it. `Ctrl+X Tab` moves the keyboard to it; the arrows scroll; `Esc` gives the keyboard back.
+
+## Options
+
+Set them with `/plugin`, on the plugin's page.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| Open the pane at start | on | Off: open it with `/bash-lens` when you want it. |
+| Model explanation | `complex` | `complex`: Haiku explains commands of three or more steps, or with a nested script. `always`: every command. `off`: the built-in breakdown only, no model calls. |
+| Output lines | `15` | How many of the last output lines each command shows before you press **Full output**. |
+
+The Haiku explanation sends the command text and its description to the model your session already uses, on your session's account.
+
+## Install
+
+```
+/plugin install bash-lens --marketplace nico-c-hublo/claude-plugins
+```
+
+## Develop
+
+```
+claude plugin validate plugins/bash-lens
+claude plugin test plugins/bash-lens
+```
+
+`hooks/shell.ts` reads the shell, `hooks/glossary.ts` holds the command and flag explanations (add the tools you use there), `hooks/screen.ts` is the terminal emulator, and `hooks/register.tsx` holds the hooks and the pane.

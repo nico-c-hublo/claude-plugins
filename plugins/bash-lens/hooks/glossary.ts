@@ -1,0 +1,252 @@
+// Plain-word explanations of the commands and flags agents run most. A command it does not know
+// is named, not guessed at; the model explanation (when on) covers the rest.
+
+type Entry = { what: string; flags?: Record<string, string>; sub?: Record<string, Entry> }
+
+const G: Record<string, Entry> = {
+  ls: { what: 'list files', flags: { '-l': 'details', '-a': 'hidden files too', '-h': 'readable sizes', '-t': 'newest first', '-R': 'recursive', '-1': 'one per line', '-d': 'the folder itself' } },
+  cat: { what: 'print file contents', flags: { '-n': 'number lines' } },
+  bat: { what: 'print file contents, highlighted' },
+  head: { what: 'keep the first lines', flags: { '-n': 'how many lines', '-c': 'how many bytes' } },
+  tail: { what: 'keep the last lines', flags: { '-n': 'how many lines', '-f': 'keep following new lines', '-F': 'keep following, across rotations' } },
+  less: { what: 'page through text' },
+  grep: {
+    what: 'search text for a pattern',
+    flags: { '-r': 'in folders, recursively', '-R': 'in folders, following links', '-n': 'show line numbers', '-i': 'ignore case', '-v': 'keep non-matching lines', '-l': 'list matching files only', '-L': 'list non-matching files', '-c': 'count matches', '-o': 'print only the match', '-E': 'extended regex', '-F': 'fixed string, no regex', '-w': 'whole words', '-x': 'whole lines', '-q': 'quiet: only the exit status', '-s': 'hide file errors', '-h': 'no file names', '-H': 'with file names', '-A': 'lines after', '-B': 'lines before', '-C': 'lines around', '-m': 'stop after N matches', '-e': 'pattern', '--include': 'only files matching', '--exclude': 'skip files matching', '--exclude-dir': 'skip folders', '--color': 'colour matches' },
+  },
+  rg: { what: 'search files for a pattern (ripgrep)', flags: { '-n': 'line numbers', '-i': 'ignore case', '-l': 'list files only', '-g': 'glob filter', '-t': 'file type', '-F': 'fixed string', '-w': 'whole words', '-A': 'lines after', '-B': 'lines before', '-C': 'lines around', '--hidden': 'hidden files too', '-u': 'unrestricted' } },
+  sed: { what: 'edit text by rules', flags: { '-n': 'print only what is asked', '-i': 'edit the file in place', '-E': 'extended regex', '-e': 'script' } },
+  awk: { what: 'process text by columns', flags: { '-F': 'field separator', '-v': 'set a variable' } },
+  find: { what: 'find files', flags: { '-name': 'by name', '-iname': 'by name, any case', '-type': 'by type (f file, d folder)', '-path': 'by path', '-maxdepth': 'depth limit', '-mindepth': 'minimum depth', '-mtime': 'by age in days', '-mmin': 'by age in minutes', '-newer': 'newer than', '-size': 'by size', '-exec': 'run a command on each', '-delete': 'DELETE matches', '-print0': 'NUL-separated output', '-prune': 'skip that branch', '-not': 'not', '-o': 'or', '-empty': 'empty ones' } },
+  fd: { what: 'find files', flags: { '-e': 'by extension', '-t': 'by type', '-H': 'hidden too', '-x': 'run a command on each' } },
+  xargs: { what: 'build commands from input', flags: { '-I': 'placeholder for each item', '-n': 'items per command', '-0': 'NUL-separated input', '-P': 'in parallel', '-r': 'skip when input is empty', '-L': 'lines per command' } },
+  sort: { what: 'sort lines', flags: { '-n': 'numerically', '-r': 'reversed', '-u': 'unique', '-k': 'by column', '-t': 'column separator', '-h': 'human sizes', '-V': 'version order' } },
+  uniq: { what: 'drop repeated lines', flags: { '-c': 'count them', '-d': 'only repeated ones', '-u': 'only unique ones' } },
+  wc: { what: 'count', flags: { '-l': 'lines', '-w': 'words', '-c': 'bytes', '-m': 'characters' } },
+  cut: { what: 'cut columns out of lines', flags: { '-d': 'separator', '-f': 'fields', '-c': 'characters' } },
+  tr: { what: 'translate characters', flags: { '-d': 'delete them', '-s': 'squeeze repeats' } },
+  tee: { what: 'copy input to a file and to output', flags: { '-a': 'append' } },
+  jq: { what: 'query JSON', flags: { '-r': 'raw strings', '-c': 'compact', '-e': 'fail on null', '-s': 'read all into an array', '-n': 'no input', '--arg': 'set a variable' } },
+  yq: { what: 'query YAML' },
+  column: { what: 'align into columns', flags: { '-t': 'as a table', '-s': 'separator' } },
+  diff: { what: 'compare files', flags: { '-u': 'unified format', '-r': 'folders, recursively', '-q': 'only say if they differ' } },
+  cd: { what: 'change folder' },
+  pushd: { what: 'change folder, remembering the last' },
+  popd: { what: 'go back to the remembered folder' },
+  pwd: { what: 'print the current folder' },
+  echo: { what: 'print text', flags: { '-n': 'no newline', '-e': 'interpret escapes' } },
+  printf: { what: 'print formatted text' },
+  mkdir: { what: 'create folders', flags: { '-p': 'with parents, no error if present' } },
+  rm: { what: 'DELETE files', flags: { '-r': 'folders too, recursively', '-f': 'force, no prompt', '-i': 'ask first' } },
+  rmdir: { what: 'delete empty folders' },
+  cp: { what: 'copy files', flags: { '-r': 'folders too', '-R': 'folders too', '-p': 'keep attributes', '-a': 'archive: keep everything', '-n': 'never overwrite' } },
+  mv: { what: 'move or rename', flags: { '-f': 'overwrite', '-n': 'never overwrite', '-i': 'ask first' } },
+  touch: { what: 'create a file or update its time' },
+  chmod: { what: 'change permissions', flags: { '+x': 'make executable', '-R': 'recursively' } },
+  chown: { what: 'change owner' },
+  ln: { what: 'link files', flags: { '-s': 'symbolic', '-f': 'replace existing' } },
+  test: { what: 'check a condition' },
+  '[': { what: 'check a condition' },
+  '[[': { what: 'check a condition' },
+  true: { what: 'do nothing, successfully' },
+  false: { what: 'do nothing, failing' },
+  which: { what: 'find where a command lives' },
+  type: { what: 'say what a command name is' },
+  export: { what: 'set an environment variable' },
+  source: { what: 'run a file in this shell' },
+  '.': { what: 'run a file in this shell' },
+  read: { what: 'read a line of input' },
+  sleep: { what: 'wait' },
+  date: { what: 'print the date' },
+  basename: { what: 'strip the folder from a path' },
+  dirname: { what: 'keep only the folder of a path' },
+  realpath: { what: 'resolve a path' },
+  readlink: { what: 'resolve a link' },
+  du: { what: 'measure disk usage', flags: { '-s': 'totals only', '-h': 'readable sizes', '-d': 'depth' } },
+  df: { what: 'show free disk space', flags: { '-h': 'readable sizes' } },
+  ps: { what: 'list processes' },
+  kill: { what: 'signal a process', flags: { '-9': 'force kill' } },
+  pkill: { what: 'signal processes by name' },
+  lsof: { what: 'list open files and ports', flags: { '-i': 'network', '-t': 'pids only' } },
+  open: { what: 'open with the default app' },
+  tar: { what: 'archive files', flags: { '-x': 'extract', '-c': 'create', '-z': 'gzip', '-f': 'archive file', '-v': 'verbose', '-t': 'list', '-C': 'in folder' } },
+  unzip: { what: 'extract a zip' },
+  zip: { what: 'make a zip' },
+  curl: { what: 'make an HTTP request', flags: { '-s': 'silent', '-S': 'still show errors', '-L': 'follow redirects', '-o': 'save to file', '-O': 'save under its name', '-X': 'method', '-H': 'header', '-d': 'body', '-f': 'fail on HTTP errors', '-i': 'show headers', '-I': 'headers only', '-v': 'verbose', '-k': 'skip TLS check', '--data-raw': 'body', '-u': 'credentials' } },
+  wget: { what: 'download', flags: { '-q': 'quiet', '-O': 'save to' } },
+  ssh: { what: 'run on a remote machine' },
+  scp: { what: 'copy to or from a remote machine' },
+  rsync: { what: 'sync files', flags: { '-a': 'archive mode', '-v': 'verbose', '-z': 'compress', '--delete': 'DELETE extra files at the target', '-n': 'dry run' } },
+  make: { what: 'run a Makefile target' },
+  node: { what: 'run JavaScript', flags: { '-e': 'inline script', '-p': 'print the result', '--test': 'run tests' } },
+  deno: { what: 'run JavaScript/TypeScript (Deno)' },
+  bun: { what: 'run JavaScript/TypeScript (Bun)' },
+  tsx: { what: 'run TypeScript' },
+  python: { what: 'run Python', flags: { '-c': 'inline script', '-m': 'run a module', '-I': 'isolated mode' } },
+  python3: { what: 'run Python', flags: { '-c': 'inline script', '-m': 'run a module', '-I': 'isolated mode' } },
+  tsc: { what: 'type-check / compile TypeScript', flags: { '-p': 'project', '-b': 'build mode', '--noEmit': 'check only' } },
+  npx: { what: 'run a package binary' },
+  claude: { what: 'run Claude Code', sub: { plugin: { what: 'manage plugins' }, mcp: { what: 'manage MCP servers' } }, flags: { '-p': 'print mode, non-interactive' } },
+  herdr: { what: 'control herdr panes' },
+  tmux: { what: 'control tmux' },
+  brew: { what: 'Homebrew packages' },
+  aws: { what: 'AWS CLI' },
+  docker: {
+    what: 'Docker',
+    sub: { ps: { what: 'list containers' }, run: { what: 'start a container', flags: { '-d': 'detached', '-it': 'interactive', '--rm': 'remove after', '-p': 'publish a port', '-v': 'mount a volume', '-e': 'env var' } }, exec: { what: 'run inside a container', flags: { '-it': 'interactive' } }, logs: { what: 'show container logs', flags: { '-f': 'follow' } }, build: { what: 'build an image' }, compose: { what: 'multi-container stack' }, stop: { what: 'stop a container' }, rm: { what: 'remove a container' }, images: { what: 'list images' } },
+  },
+  kubectl: {
+    what: 'Kubernetes',
+    flags: { '-n': 'namespace', '-o': 'output format', '-l': 'label selector', '-A': 'all namespaces', '--context': 'cluster' },
+    sub: { get: { what: 'list resources' }, describe: { what: 'describe a resource' }, logs: { what: 'show pod logs', flags: { '-f': 'follow' } }, apply: { what: 'apply manifests' }, delete: { what: 'DELETE resources' }, exec: { what: 'run inside a pod' }, rollout: { what: 'manage a rollout' } },
+  },
+  gh: {
+    what: 'GitHub CLI',
+    sub: {
+      pr: { what: 'pull requests', sub: { view: { what: 'show a PR' }, create: { what: 'open a PR' }, list: { what: 'list PRs' }, checks: { what: 'show CI checks' }, diff: { what: 'show the PR diff' }, merge: { what: 'MERGE a PR' }, comment: { what: 'comment on a PR' }, checkout: { what: 'check the PR out' }, edit: { what: 'edit a PR' } } },
+      run: { what: 'workflow runs', sub: { list: { what: 'list runs' }, view: { what: 'show a run' }, watch: { what: 'follow a run' }, rerun: { what: 're-run a run' } } },
+      api: { what: 'call the GitHub API', flags: { '--jq': 'filter the JSON', '-X': 'method', '-f': 'field', '--paginate': 'all pages' } },
+      issue: { what: 'issues' },
+      repo: { what: 'repositories' },
+      search: { what: 'search GitHub' },
+    },
+  },
+  git: {
+    what: 'git',
+    flags: { '-C': 'in folder', '--no-pager': 'no pager' },
+    sub: {
+      status: { what: 'show the working tree state', flags: { '-s': 'short', '--short': 'short', '--porcelain': 'machine-readable', '-b': 'with branch' } },
+      log: { what: 'show commit history', flags: { '--oneline': 'one line per commit', '-n': 'how many', '--graph': 'as a graph', '--stat': 'with changed files', '-p': 'with diffs', '--all': 'all branches', '--format': 'custom format', '--pretty': 'custom format', '--since': 'since a date', '--author': 'by author', '--grep': 'message matching', '--follow': 'across renames', '-S': 'adding/removing a string' } },
+      diff: { what: 'show changes', flags: { '--stat': 'per-file summary', '--name-only': 'file names only', '--name-status': 'names and kind of change', '--cached': 'staged changes', '--staged': 'staged changes', '-U': 'context lines', '--word-diff': 'word by word', '--quiet': 'only the exit status' } },
+      show: { what: 'show a commit or file at a commit', flags: { '--stat': 'per-file summary', '--name-only': 'file names only' } },
+      add: { what: 'stage changes', flags: { '-A': 'everything', '-p': 'pick hunks', '-u': 'tracked files' } },
+      commit: { what: 'record a commit', flags: { '-m': 'message', '-a': 'all tracked changes', '--amend': 'REWRITE the last commit', '--fixup': 'fixup for a commit', '--no-verify': 'skip hooks', '-F': 'message from file' } },
+      push: { what: 'publish commits', flags: { '-u': 'set upstream', '--force': 'FORCE, overwriting remote', '-f': 'FORCE, overwriting remote', '--force-with-lease': 'force, if nobody else pushed' } },
+      pull: { what: 'fetch and integrate', flags: { '--rebase': 'by rebasing', '--ff-only': 'fast-forward only' } },
+      fetch: { what: 'download remote commits', flags: { '--all': 'all remotes', '--prune': 'drop deleted branches' } },
+      checkout: { what: 'switch branch or restore files', flags: { '-b': 'new branch', '--': 'files follow' } },
+      switch: { what: 'switch branch', flags: { '-c': 'new branch' } },
+      restore: { what: 'restore files', flags: { '--staged': 'unstage' } },
+      branch: { what: 'list or manage branches', flags: { '-a': 'all', '-d': 'delete', '-D': 'FORCE delete', '-r': 'remote', '--show-current': 'print the current one', '-v': 'with last commit' } },
+      rebase: { what: 'replay commits onto another base', flags: { '-i': 'interactive', '--onto': 'onto', '--continue': 'continue', '--abort': 'abort', '--autosquash': 'apply fixups' } },
+      merge: { what: 'merge a branch', flags: { '--no-ff': 'always a merge commit', '--abort': 'abort', '--ff-only': 'fast-forward only' } },
+      stash: { what: 'set changes aside', sub: { push: { what: 'set changes aside' }, pop: { what: 'bring changes back' }, list: { what: 'list stashes' }, apply: { what: 'apply a stash' }, drop: { what: 'drop a stash' } } },
+      reset: { what: 'move the branch / unstage', flags: { '--hard': 'DISCARD all changes', '--soft': 'keep changes staged', '--mixed': 'keep changes unstaged' } },
+      'rev-parse': { what: 'resolve a name to an id', flags: { '--show-toplevel': 'repo root', '--abbrev-ref': 'branch name', 'HEAD': 'current commit' } },
+      'merge-base': { what: 'find the common ancestor' },
+      remote: { what: 'manage remotes', flags: { '-v': 'with URLs' } },
+      clone: { what: 'copy a repository' },
+      'cherry-pick': { what: 'apply a commit here' },
+      revert: { what: 'undo a commit with a new one' },
+      blame: { what: 'show who last changed each line' },
+      grep: { what: 'search tracked files', flags: { '-n': 'line numbers', '-i': 'ignore case', '-l': 'files only', '-w': 'whole words', '-E': 'extended regex', '-e': 'pattern' } },
+      'ls-files': { what: 'list tracked files' },
+      tag: { what: 'list or make tags' },
+      worktree: { what: 'manage worktrees', sub: { add: { what: 'add a worktree' }, list: { what: 'list worktrees' }, remove: { what: 'remove a worktree' } } },
+      config: { what: 'read or set config' },
+      clean: { what: 'DELETE untracked files', flags: { '-f': 'force', '-d': 'folders too', '-n': 'dry run', '-x': 'ignored files too' } },
+    },
+  },
+  npm: { what: 'npm', sub: { install: { what: 'install dependencies' }, i: { what: 'install dependencies' }, run: { what: 'run a package script' }, test: { what: 'run tests' }, ci: { what: 'clean install' }, view: { what: 'show package info' } } },
+  yarn: { what: 'yarn' },
+  pnpm: {
+    what: 'pnpm',
+    flags: { '-F': 'in workspace package', '--filter': 'in workspace package', '-C': 'in folder', '-w': 'at the workspace root', '-r': 'in every package' },
+    sub: { install: { what: 'install dependencies' }, i: { what: 'install dependencies' }, add: { what: 'add a dependency' }, run: { what: 'run a package script' }, exec: { what: 'run a local binary' }, dlx: { what: 'run a package without installing' }, test: { what: 'run tests' }, nx: { what: 'run Nx' }, format: { what: 'format code' }, why: { what: 'explain why a package is installed' } },
+  },
+  nx: {
+    what: 'Nx',
+    flags: { '--skip-nx-cache': 'ignore the cache', '--output-style': 'log style', '-p': 'projects', '-t': 'targets' },
+    sub: { test: { what: 'run a project’s tests' }, lint: { what: 'lint a project' }, typecheck: { what: 'type-check a project' }, build: { what: 'build a project' }, serve: { what: 'serve a project' }, 'run-many': { what: 'run a target in several projects' }, affected: { what: 'run on affected projects' }, 'format:write': { what: 'format files' }, 'format:check': { what: 'check formatting' }, show: { what: 'show project info' }, graph: { what: 'show the project graph' } },
+  },
+  vitest: { what: 'run Vitest tests', flags: { '-t': 'test name filter', '--run': 'once, no watch' } },
+  jest: { what: 'run Jest tests' },
+  prisma: { what: 'Prisma', sub: { generate: { what: 'generate the client' }, migrate: { what: 'run migrations' } } },
+  ht: { what: 'hublo-tools' },
+  psql: { what: 'query Postgres', flags: { '-c': 'run this SQL', '-U': 'user', '-d': 'database', '-h': 'host' } },
+  sqlite3: { what: 'query SQLite' },
+}
+
+// Runners whose next word is another command of the table.
+G.pnpm!.sub!.nx = G.nx!
+G.pnpm!.sub!.exec = { what: 'run a local binary', sub: { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma! } }
+G.npx!.sub = { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma!, jest: G.jest! }
+
+// Explains a simple command from its unquoted words: what it is, its sub-commands, its flags.
+export const describeSimple = (values: string[]): string => {
+  const name = values[0]!.slice(values[0]!.lastIndexOf('/') + 1)
+  const found = G[name]
+  if (!found) {
+    if (name.startsWith('./') || values[0]!.includes('/')) return `run the program ${name}`
+    return `run ${name}`
+  }
+  let entry: Entry = found
+  const parts: string[] = []
+  let label = entry.what
+  const flagsSeen: string[] = []
+  let flagTable: Record<string, string> = { ...entry.flags }
+  // Walk sub-commands (git stash pop), skipping the parent's flags and their values.
+  for (let i = 1; i < values.length; i++) {
+    const v = values[i]!
+    if (v.startsWith('-')) {
+      flagsSeen.push(v)
+      // -C <dir> / -F <pkg> / -n <ns>: skip the value too.
+      if (/^-[A-Za-z]$/.test(v) && entry.sub && flagTable[v] && /folder|package|namespace|cluster|project/.test(flagTable[v]!)) i++
+      continue
+    }
+    const sub: Entry | undefined = entry.sub?.[v]
+    if (!sub) break
+    entry = sub
+    label = `${name} ${values.slice(1, i + 1).filter(x => !x.startsWith('-')).join(' ')}: ${sub.what}`
+    flagTable = { ...flagTable, ...sub.flags }
+  }
+  for (const v of values.slice(1)) if (v.startsWith('-') && !flagsSeen.includes(v)) flagsSeen.push(v)
+  parts.push(label)
+  const flags = flagsSeen.flatMap(f => explainFlag(f, flagTable))
+  if (flags.length > 0) parts.push(`(${[...new Set(flags)].join('; ')})`)
+  return parts.join(' ')
+}
+
+const explainFlag = (flag: string, table: Record<string, string>): string[] => {
+  const [key, val] = flag.includes('=') ? [flag.slice(0, flag.indexOf('=')), flag.slice(flag.indexOf('=') + 1)] : [flag, undefined]
+  if (table[key]) return [`${key}: ${table[key]}${val ? ` ${val}` : ''}`]
+  // Bundled short flags: -rn → -r, -n. Numeric (-5) → count.
+  if (/^-\d+$/.test(key)) return [`${key}: ${key.slice(1)} of them`]
+  if (/^-[A-Za-z]{2,}$/.test(key)) {
+    const each = [...key.slice(1)].map(c => `-${c}`)
+    const known = each.filter(c => table[c])
+    if (known.length === each.length) return known.map(c => `${c}: ${table[c]}`)
+  }
+  return []
+}
+
+export const describeRedirect = (r: string): string => {
+  const m = /^(\d*)(<<<|<<-?|>>|>&|<&|&>>|&>|>\||<>|>|<)(.*)$/.exec(r)
+  if (!m) return r
+  const [, fd, op, target] = m
+  const t = target!.replace(/^['"]|['"]$/g, '')
+  const stream = fd === '2' ? 'errors' : fd === '' || fd === '1' ? 'output' : `stream ${fd}`
+  if (op === '>&' && t === '1') return `${r}: send ${stream} where output goes`
+  if (op === '>&' && t === '2') return `${r}: send ${stream} where errors go`
+  if ((op === '>' || op === '&>') && t === '/dev/null') return `${r}: discard ${op === '&>' ? 'output and errors' : stream}`
+  switch (op) {
+    case '>':
+    case '>|':
+      return `${r}: write ${stream} to ${t} (overwrite)`
+    case '>>':
+      return `${r}: append ${stream} to ${t}`
+    case '&>':
+      return `${r}: write output and errors to ${t}`
+    case '&>>':
+      return `${r}: append output and errors to ${t}`
+    case '<':
+      return `${r}: read input from ${t}`
+    case '<<':
+    case '<<-':
+      return `${r}: feed the text up to ${t} as input`
+    case '<<<':
+      return `${r}: feed this string as input`
+    default:
+      return r
+  }
+}

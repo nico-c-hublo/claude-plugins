@@ -1,0 +1,41 @@
+// What bash-lens keeps for the session in $.state.
+
+export type CallStatus = 'running' | 'ok' | 'error' | 'denied' | 'background'
+
+// One Bash call, from the moment it is asked for to its result.
+export type BashCall = {
+  id: string
+  // The subagent or teammate loop that ran it; null on the main conversation.
+  agentId: string | null
+  description: string
+  command: string
+  startedAt: number
+  endedAt: number | null
+  status: CallStatus
+  exitCode: number | null
+  // The tail of what it printed, escape sequences kept (the pane replays them).
+  stdout: string
+  stderr: string
+  // A line the engine or the tool added: the deny reason, an interruption, a timeout.
+  note: string
+  // The output file of a command run in the background, polled while it grows.
+  backgroundPath: string | null
+  // Haiku's explanation, one step per line; null when not asked or not back yet.
+  ai: string | null
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'bash-lens': {
+      calls: Shaped<BashCall[]>
+      // Calls whose open/closed state the person flipped from the default.
+      toggled: string[]
+      // Calls showing their whole output rather than the tail.
+      full: string[]
+      // agentId -> "type: description", for the label on each call.
+      agents: Record<string, string>
+      // Bumped every second while a call runs, so elapsed times move.
+      tick: number
+    }
+  }
+}

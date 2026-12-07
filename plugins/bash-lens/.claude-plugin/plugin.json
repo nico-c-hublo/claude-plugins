@@ -1,0 +1,32 @@
+{
+  "name": "bash-lens",
+  "version": "0.1.0",
+  "author": {
+    "name": "nico-c-hublo"
+  },
+  "description": "A live pane of every shell command Claude and its subagents run: what it is for, the command laid out to read, each step explained, and its output as the terminal would show it.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "openAtStart": {
+      "type": "boolean",
+      "title": "Open the pane at start",
+      "description": "Open the Bash pane when a session starts. Off: open it with /bash-lens.",
+      "default": true
+    },
+    "explain": {
+      "type": "string",
+      "title": "Model explanation",
+      "description": "complex: Haiku explains commands of 3 or more steps or with nested scripts. always: every command. off: the built-in breakdown only.",
+      "options": ["complex", "always", "off"],
+      "default": "complex"
+    },
+    "outputLines": {
+      "type": "string",
+      "title": "Output lines",
+      "description": "How many of the last output lines a command shows before you press Full output.",
+      "options": ["8", "15", "30", "60"],
+      "default": "15"
+    }
+  },
+  "license": "MIT"
+}
