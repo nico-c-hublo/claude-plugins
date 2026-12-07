@@ -361,3 +361,31 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 }
+
+// The rows where code and explanation sit side by side: a row Box holding a Code.
+const besides = async (ui: { findAll: (q: { type: string }) => Promise<{ props: unknown; text?: string }[]> }) =>
+  (await ui.findAll({ type: 'Box' })).filter(b => {
+    const p = b.props as { flexDirection?: string; gap?: number }
+    return p.flexDirection === 'row' && p.gap === 2 && /^cd |^&& |^\| /.test(b.text ?? '')
+  })
+
+const LONG = `cd /Users/someone/projects/${'a-long-folder-name/'.repeat(3)}src && grep -rn TODO . | wc -l`
+
+for (const surface of SURFACES) {
+  for (const [columns, command, isBeside] of [
+    [80, TODOS, true],
+    [80, LONG, true],
+    [60, TODOS, true],
+    [60, LONG, false],
+    [40, TODOS, false],
+  ] as const) {
+    test(`${surface}: at ${columns} columns, ${command === LONG ? 'a long' : 'a short'} command is explained ${isBeside ? 'beside' : 'under'} its code`, async ($, on) => {
+      setUp(on, ok)
+      await $.session.start({ cwd: '/', surface, isInteractive: true })
+      await $.tool.call({ tool: 'Bash', command, description: 'Count the TODOs' })
+      const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface })
+      expect((await besides(ui)).length > 0).toBe(isBeside)
+      await ui.unmount()
+    })
+  }
+}
