@@ -389,3 +389,56 @@ for (const surface of SURFACES) {
     })
   }
 }
+
+// The hotkeys a drawing gives its buttons, by button key.
+const hotkeys = async (ui: { findAll: (q: { type: string }) => Promise<{ props: unknown }[]> }) =>
+  Object.fromEntries(
+    (await ui.findAll({ type: 'Button' }))
+      .map(b => b.props as { key?: string; hotkey?: string })
+      .filter(p => p.hotkey !== undefined)
+      .map(p => [p.key, p.hotkey]),
+  )
+
+const LONG_OUTPUT = () => ({ result: { stdout: Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n'), stderr: '', interrupted: false } })
+
+for (const surface of SURFACES) {
+  test(`${surface}: the open card nearest the top answers c, o and x; another open card none`, async ($, on) => {
+    const { ids } = setUp(on, LONG_OUTPUT)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'seq 40', description: 'Count to 40' })
+    await $.tool.call({ tool: 'Bash', command: 'seq 40 | tac', description: 'Count down from 40' })
+    const [older, newer] = ids as [string, string]
+
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await hotkeys(ui)).toEqual({ [`copy-${newer}`]: 'c', [`full-${newer}`]: 'o', [`fold-${newer}`]: 'x' })
+    // The older card opened too: the keys stay on the newer one, above it.
+    await ui.press({ key: `head-${older}` })
+    expect(await hotkeys(ui)).toEqual({ [`copy-${newer}`]: 'c', [`full-${newer}`]: 'o', [`fold-${newer}`]: 'x' })
+    expect(await ui.find({ key: `copy-${older}` })).toBeTruthy()
+    // The newer one collapsed: they move down to the older one.
+    await ui.press({ key: `fold-${newer}` })
+    expect(await hotkeys(ui)).toEqual({ [`copy-${older}`]: 'c', [`full-${older}`]: 'o', [`fold-${older}`]: 'x' })
+    await ui.unmount()
+  })
+
+  test(`${surface}: Copy command says whether it copied`, async ($, on) => {
+    setUp(on, ok)
+    const toasts: string[] = []
+    let isCopied = true
+    on('ui.copy', () => ({ value: (isCopied ? { isCopied: true } : { isCopied: false, reason: 'no-clipboard' }) as never }))
+    on('ui.toast', (_, e) => {
+      toasts.push((e as { text: string }).text)
+      return { value: undefined as never }
+    })
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const copy = (await ui.findAll({ type: 'Button' })).find(b => /^copy-/.test(String((b.props as { key?: string }).key)))!
+    await ui.press({ key: String((copy.props as { key: string }).key) })
+    isCopied = false
+    await ui.press({ key: String((copy.props as { key: string }).key) })
+    expect(toasts).toEqual(['Command copied', 'Not copied: no-clipboard'])
+    await ui.unmount()
+  })
+}

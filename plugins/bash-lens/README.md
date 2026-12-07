@@ -19,7 +19,7 @@ Output arrives when the command ends: Claude Code gives a mod no stream of a run
 
 ## Use
 
-The pane opens when a session starts, docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise. `/bash-lens` opens it again after you close it. `Ctrl+X Tab` moves the keyboard to it; the arrows scroll; `Esc` gives the keyboard back.
+The pane opens when a session starts, docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise. `/bash-lens` opens it again after you close it. `Ctrl+X Tab` moves the keyboard to it; the arrows scroll; `Esc` gives the keyboard back. While it has the keyboard, the open card nearest the top answers `c` (copy the command), `o` (full output, or back to the last lines) and `x` (collapse); its buttons show their keys (`c: Copy command`). Copying says whether it worked.
 
 ## Options
 
