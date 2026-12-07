@@ -1,0 +1,350 @@
+import { atom, read, update } from 'claude-code'
+import type { Register, RenderChildren } from 'claude-code'
+
+import type { BashCall, CallStatus } from '../types'
+import { render, type Line } from './screen'
+import { countSteps, explainScript, pretty, type Joiner, type Step } from './shell'
+
+const PANE = 'bash-lens'
+const TITLE = 'Bash'
+const KEEP_CALLS = 100
+const KEEP_OUTPUT = 64_000
+const SHOWN_CALLS = 40
+const POLL_MS = 2_000
+const POLL_FOR_MS = 30 * 60_000
+
+// Change the tag when BashCall's fields change: a reload then starts from an empty list.
+const calls = atom({ plugin: 'bash-lens', key: 'calls' } as const, [], { shape: 'calls-1' })
+const toggled = atom({ plugin: 'bash-lens', key: 'toggled' } as const, [])
+const full = atom({ plugin: 'bash-lens', key: 'full' } as const, [])
+const agents = atom({ plugin: 'bash-lens', key: 'agents' } as const, {})
+const tick = atom({ plugin: 'bash-lens', key: 'tick' } as const, 0)
+
+const EXPLAIN_SYSTEM =
+  'You explain shell commands to a developer who watches an AI coding agent run them and wants to follow along. ' +
+  'Answer with one line per step, in execution order, at most 8 lines, each "<the part of the command> — <what it does and why it matters here>". ' +
+  'Indent a nested step (inside $(...), bash -c, xargs, find -exec, a loop) by two spaces. Name anything destructive or that writes outside the project. ' +
+  'Plain text: no markdown, no intro, no closing sentence.'
+
+const tail = (text: string, max = KEEP_OUTPUT) => (text.length > max ? text.slice(text.length - max) : text)
+
+const elapsed = (ms: number) => {
+  const s = ms / 1000
+  if (s < 10) return `${s.toFixed(1)}s`
+  if (s < 60) return `${Math.round(s)}s`
+  return `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, '0')}s`
+}
+
+const ICON: Record<CallStatus, string> = { running: '◐', ok: '✓', error: '✗', denied: '⊘', background: '↻' }
+const TONE: Record<CallStatus, string> = { running: 'warning', ok: 'success', error: 'error', denied: 'inactive', background: 'suggestion' }
+
+const JOIN_TEXT: Record<Joiner, string> = {
+  first: '',
+  and: '↓ only if that succeeded (&&)',
+  or: '↓ only if that failed (||)',
+  then: '↓ then (;)',
+  pipe: '│ its output is piped into (|)',
+  background: '↓ in the background (&), and at once',
+}
+
+// A list mapper that changes one call.
+const patching =
+  (id: string, change: (call: BashCall) => Partial<BashCall>) =>
+  (list: BashCall[]): BashCall[] =>
+    list.map(call => (call.id === id ? { ...call, ...change(call) } : call))
+
+export const register: Register = (on, options) => {
+  const explainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
+  const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
+  // What each background output file held at the last poll.
+  const seen = new Map<string, string>()
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: 'bash-lens', description: 'Show the shell commands of this session in a pane' })
+    if (options.openAtStart !== false) void $.ui.open({ id: PANE, title: TITLE })
+
+    // Elapsed times move while something runs.
+    $.clock.every(1_000, () => {
+      void (async () => {
+        const list = await read($, calls)
+        if (list.some(c => c.status === 'running')) await update($, tick, n => n + 1)
+      })().catch(() => undefined)
+    })
+
+    // A background command's output file, read again while it may still grow.
+    $.clock.every(POLL_MS, () => {
+      void (async () => {
+        const now = await $.clock.now()
+        const list = await read($, calls)
+        for (const call of list) {
+          if (call.status !== 'background' || !call.backgroundPath || now - call.startedAt > POLL_FOR_MS) continue
+          const text = await $.fs.read(call.backgroundPath).catch(() => null)
+          if (text === null || text === seen.get(call.id)) continue
+          seen.set(call.id, text)
+          await update($, calls, patching(call.id, () => ({ stdout: tail(text), endedAt: now })))
+        }
+      })().catch(() => undefined)
+    })
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'bash-lens' }, async $ => {
+    await $.ui.open({ id: PANE, title: TITLE })
+    return { text: 'Bash pane opened. Ctrl+X Tab moves the focus to it, the arrows scroll it.' }
+  })
+
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const id = e.tool_use_id
+    const agentId = e.agentId ?? null
+    const startedAt = await $.clock.now()
+    const call: BashCall = {
+      id,
+      agentId,
+      description: e.description ?? '',
+      command: e.command,
+      startedAt,
+      endedAt: null,
+      status: 'running',
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+      note: '',
+      backgroundPath: null,
+      ai: null,
+    }
+    try {
+      await update($, calls, list => [...list, call].slice(-KEEP_CALLS))
+      if (agentId && !(agentId in (await read($, agents)))) {
+        const found = (await $.agent.list()).find(a => a.id === agentId)
+        const label = found ? `${found.type}: ${found.description}` : `agent ${agentId.slice(0, 6)}`
+        await update($, agents, map => ({ ...map, [agentId]: label }))
+      }
+      if (explainMode !== 'off') {
+        const steps = explainScript(e.command)
+        const isComplex = countSteps(steps) >= 3 || steps.some(s => s.nested.length > 0) || e.command.length > 160
+        if (explainMode === 'always' || isComplex) {
+          // After the hook, so the command never waits on the model.
+          $.clock.after(0, () => {
+            void (async () => {
+              const reply = await $.model.complete({
+                model: 'haiku',
+                system: EXPLAIN_SYSTEM,
+                prompt: `The agent's own description: ${call.description || '(none)'}\n\nCommand:\n${e.command.slice(0, 6000)}`,
+                maxTokens: 400,
+              })
+              if (reply.isAnswered && reply.text.trim()) await update($, calls, patching(id, () => ({ ai: reply.text.trim() })))
+            })().catch(() => undefined)
+          })
+        }
+      }
+    } catch {
+      // The pane is a view: whatever fails here, the command still runs.
+    }
+
+    const ran = await next(e)
+
+    try {
+      const endedAt = await $.clock.now()
+      if (ran.deny !== undefined) {
+        await update($, calls, patching(id, () => ({ status: 'denied', endedAt, note: ran.deny })))
+      } else if (ran.isError) {
+        const text = ran.text ?? ''
+        const code = /Exit code (\d+)/.exec(text)
+        await update($, calls, patching(id, () => ({
+          status: 'error',
+          endedAt,
+          exitCode: code ? Number(code[1]) : null,
+          stdout: tail(text.replace(/^Exit code \d+\n?/, '')),
+        })))
+      } else {
+        const r = (ran.result ?? {}) as Partial<{
+          stdout: string
+          stderr: string
+          interrupted: boolean
+          backgroundTaskId: string
+          backgroundOutputPath: string
+          persistedOutputPath: string
+          returnCodeInterpretation: string
+          timedOutAfterMs: number
+        }>
+        let stdout = r.stdout ?? ran.text ?? ''
+        if (r.persistedOutputPath) stdout = (await $.fs.read(r.persistedOutputPath).catch(() => null)) ?? stdout
+        const notes = [
+          r.interrupted ? 'Interrupted.' : '',
+          r.returnCodeInterpretation ?? '',
+          r.timedOutAfterMs ? `Timed out after ${elapsed(r.timedOutAfterMs)}, moved to the background.` : '',
+          r.backgroundTaskId ? `Running in the background (task ${r.backgroundTaskId}).` : '',
+        ].filter(Boolean)
+        const isBackground = Boolean(r.backgroundTaskId)
+        await update($, calls, patching(id, () => ({
+          status: isBackground ? 'background' : 'ok',
+          endedAt,
+          stdout: tail(stdout),
+          stderr: tail(r.stderr ?? ''),
+          note: notes.join(' '),
+          backgroundPath: r.backgroundOutputPath ?? null,
+        })))
+      }
+    } catch {
+      // Same: never let the view change what the model gets.
+    }
+    return ran
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button, Code } = $.ui.resolve(e)
+    const all = await read($, calls)
+    const flipped = await read($, toggled)
+    const fullIds = await read($, full)
+    const labels = await read($, agents)
+    await read($, tick)
+    const now = await $.clock.now()
+    const width = Math.max(20, e.props.bodyColumns)
+    const viewAgent = e.props.view.agentId
+    const list = (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
+    const running = list.filter(c => c.status === 'running').length
+    const newest = list[0]?.id
+
+    const toggle = (id: string) => update($, toggled, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
+    const toggleFull = (id: string) => update($, full, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
+
+    const spans = (line: Line) =>
+      line.length === 0 ? (
+        <Text> </Text>
+      ) : (
+        <Text wrap="truncate-end">
+          {line.map(s => (
+            <Text color={s.fg} backgroundColor={s.bg} bold={s.bold} dimColor={s.dim} italic={s.italic} underline={s.underline} inverse={s.inverse} strikethrough={s.strike}>
+              {s.text}
+            </Text>
+          ))}
+        </Text>
+      )
+
+    const steps = (items: Step[], depth: number): RenderChildren[] =>
+      items.flatMap((s, i) => {
+        const pad = '  '.repeat(depth)
+        const rows: RenderChildren[] = []
+        if (i > 0 && s.joiner !== 'first') rows.push(<Text dimColor>{`${pad}  ${JOIN_TEXT[s.joiner]}`}</Text>)
+        rows.push(
+          <Text wrap="truncate-end">
+            <Text>{`${pad}${depth > 0 && i === 0 ? '↳ ' : '▸ '}`}</Text>
+            <Text color="suggestion" bold>
+              {s.text}
+            </Text>
+          </Text>,
+        )
+        rows.push(<Text>{`${pad}  ${s.explain}`}</Text>)
+        for (const note of s.notes) rows.push(<Text dimColor>{`${pad}  ⤷ ${note}`}</Text>)
+        if (s.nested.length > 0) rows.push(...steps(s.nested, depth + 1))
+        return rows
+      })
+
+    const header = (call: BashCall) => {
+      const end = call.endedAt ?? now
+      // Only a subagent's command is tagged: Claude's own are the default.
+      const who = call.agentId ? `⑂ ${labels[call.agentId] ?? 'subagent'} · ` : ''
+      return (
+        <Button key={`head-${call.id}`} plain onPress={() => toggle(call.id)}>
+          <Text wrap="truncate-end">
+            <Text color={TONE[call.status]} bold>
+              {ICON[call.status]}
+            </Text>{' '}
+            <Text bold>{call.description || call.command.split('\n')[0]}</Text>
+            <Text dimColor>
+              {'  '}
+              {who}
+              {elapsed(end - call.startedAt)}
+              {call.exitCode !== null ? ` · exit ${call.exitCode}` : ''}
+            </Text>
+          </Text>
+        </Button>
+      )
+    }
+
+    const output = (call: BashCall) => {
+      if (call.status === 'running') return [<Text dimColor>Running: its output shows here when it ends.</Text>]
+      if (call.status === 'denied') return []
+      const out = render(call.stdout)
+      const err = render(call.stderr)
+      const isFull = fullIds.includes(call.id)
+      const rows: RenderChildren[] = []
+      const section = (title: string, lines: Line[], tone?: string) => {
+        if (lines.length === 0) return
+        const shown = isFull ? lines : lines.slice(-outputLines)
+        const hidden = lines.length - shown.length
+        rows.push(
+          <Text color={tone} dimColor={!tone}>
+            {`── ${title} · ${lines.length} line${lines.length === 1 ? '' : 's'}${hidden > 0 ? `, last ${shown.length}` : ''} `}
+          </Text>,
+        )
+        rows.push(...shown.map(spans))
+      }
+      if (out.fullScreen && out.fullScreen.length > 0) section('Last full-screen frame', out.fullScreen)
+      section(call.status === 'error' ? 'Output (failed)' : 'Output', out.lines)
+      section('Errors (stderr)', err.lines, 'error')
+      if (rows.length === 0) rows.push(<Text dimColor>No output.</Text>)
+      const longest = Math.max(out.lines.length, err.lines.length, out.fullScreen?.length ?? 0)
+      if (longest > outputLines)
+        rows.push(<Button key={`full-${call.id}`} label={isFull ? `Last ${outputLines} lines` : 'Full output'} onPress={() => toggleFull(call.id)} />)
+      return rows
+    }
+
+    const card = (call: BashCall) => {
+      const isOpen = (call.id === newest) !== flipped.includes(call.id)
+      if (!isOpen) {
+        return (
+          <Box flexDirection="column">
+            {header(call)}
+            <Text dimColor wrap="truncate-end">{`  $ ${call.command.replace(/\s*\n\s*/g, ' ⏎ ')}`}</Text>
+          </Box>
+        )
+      }
+      const breakdown = explainScript(call.command)
+      const isSimple = countSteps(breakdown) === 1 && breakdown[0]!.notes.length === 0
+      return (
+        <Box flexDirection="column" borderStyle="round" borderColor={TONE[call.status]} paddingX={1}>
+          {header(call)}
+          <Code source={pretty(call.command)} language="bash" />
+          {isSimple ? (
+            <Text dimColor>{breakdown[0]!.explain}</Text>
+          ) : (
+            <Box flexDirection="column">
+              <Text dimColor>── Steps</Text>
+              {steps(breakdown, 0)}
+            </Box>
+          )}
+          {call.ai !== null && (
+            <Box flexDirection="column">
+              <Text dimColor>── Explained by Haiku</Text>
+              {call.ai.split('\n').map(l => (
+                <Text>{l || ' '}</Text>
+              ))}
+            </Box>
+          )}
+          {call.note !== '' && <Text color={call.status === 'denied' ? 'error' : 'warning'}>{call.note}</Text>}
+          {output(call)}
+          <Box gap={2}>
+            <Button key={`copy-${call.id}`} label="Copy command" onPress={() => void $.ui.copy({ text: call.command, surface: e.surface })} />
+            <Button key={`fold-${call.id}`} label="Collapse" onPress={() => toggle(call.id)} />
+          </Box>
+        </Box>
+      )
+    }
+
+    const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
+    return (
+      <Box flexDirection="column" width={width}>
+        <Text dimColor wrap="truncate-end">
+          {list.length === 0
+            ? viewAgent
+              ? `No shell commands from ${who} yet.`
+              : 'No shell commands yet. They show here as Claude and its subagents run them.'
+            : `${list.length} command${list.length === 1 ? '' : 's'} · ${who}${running > 0 ? ` · ${running} running` : ''} · newest first`}
+        </Text>
+        {list.map(card)}
+      </Box>
+    )
+  })
+}
