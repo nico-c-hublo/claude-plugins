@@ -45,6 +45,8 @@ declare module 'claude-code' {
       saved: Shaped<{ calls: BashCall[]; agents: Record<string, string> }>
       // Whether the pane is drawn and in front; the status line counts running commands otherwise.
       paneShown: boolean
+      // In the inline transcript mode, the calls whose card the person folded to its header there.
+      inlineFolded: string[]
     }
   }
 }

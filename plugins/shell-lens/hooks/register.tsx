@@ -1,5 +1,5 @@
 import { atom, memberOf, read, update } from 'claude-code'
-import type { CoreEngineInterface, Register, RenderChildren, StateDollar } from 'claude-code'
+import type { CoreEngineInterface, Elements, Register, RenderChildren, StateDollar } from 'claude-code'
 
 import type { BashCall, CallStatus } from '../types'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
@@ -28,6 +28,26 @@ const tick = atom({ plugin: 'shell-lens', key: 'tick' } as const, 0)
 const summaries = atom({ plugin: 'shell-lens', key: 'summaries' } as const, '')
 const saved = atom({ plugin: 'shell-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
 const paneShown = atom({ plugin: 'shell-lens', key: 'paneShown' } as const, true)
+const inlineFolded = atom({ plugin: 'shell-lens', key: 'inlineFolded' } as const, [])
+
+// What a card needs from where it is drawn: the pane, or a Bash row of the transcript (inline mode).
+type CardContext = {
+  els: Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Code' | 'Link' | 'Progress'>
+  width: number
+  isFullWindow: boolean
+  viewAgent: string | null | undefined
+  labels: Record<string, string>
+  now: number
+  fullIds: string[]
+  isOpen: (call: BashCall) => boolean
+  keys: (call: BashCall, hotkey: string) => { plain?: true; hotkey?: string }
+  toggle: (id: string) => unknown
+  toggleFull: (id: string) => unknown
+  copy: (call: BashCall) => unknown
+  openAgent: (agentId: string) => unknown
+  // Haiku's one line for the whole command, under the header; the pane leaves it out.
+  summaryOf?: (call: BashCall) => string
+}
 
 // A call's card in the pane and its row in the transcript light together under the pointer.
 const scope = (id: string) => `shell-lens:${id}`.slice(0, 64)
@@ -54,6 +74,8 @@ const MIN_TEXT = 30
 const CODE_SHARE = 0.55
 // Between the code and what it does, when they sit side by side.
 const GAP = 2
+// The fences a reply's Copy button goes under: shell, or no language named.
+const SHELL_FENCES = new Set(['', 'bash', 'sh', 'zsh', 'shell', 'console', 'fish'])
 
 // The fallback's links between steps, when the code cannot be annotated line by line.
 const JOIN_TEXT: Record<Joiner, string> = {
@@ -105,6 +127,10 @@ const change = async ($: StateDollar, fn: (list: BashCall[]) => BashCall[]) => {
   await update($, saved, () => compact(merge(kept.calls, list), labels), { lasts: 'transcript' })
 }
 
+// The call a transcript row stands for, as the pane keeps it; null once it is gone from the list.
+const callFor = async ($: StateDollar, id: string) =>
+  merge((await read($, saved)).calls, await read($, calls)).find(c => c.id === id) ?? null
+
 // Whether the pane is drawn and in front: read again when a command starts and while one runs.
 const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
   const pane = (await $.ui.panes()).find(p => p.id === PANE)
@@ -115,6 +141,7 @@ const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
 export const register: Register = (on, options) => {
   const explainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
+  const transcriptMode = options.transcript === 'unfold' || options.transcript === 'inline' ? options.transcript : 'compact'
   // What each background output file held at the last poll.
   const seen = new Map<string, string>()
   // Each call's breakdown, read once rather than on every redraw of the pane (a tick a second
@@ -198,6 +225,39 @@ export const register: Register = (on, options) => {
   // card in the pane light together.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.props.tool !== 'Bash') return next(e)
+    // Inline: the call's card in place of the row and its output, as the pane draws it, open by
+    // default and folded to its header with Collapse. A call gone from the list keeps the row.
+    if (transcriptMode === 'inline') {
+      const call = await callFor($, e.props.tool_use_id)
+      if (call !== null) {
+        if (call.status === 'running') await read($, tick)
+        const folded = await read($, inlineFolded)
+        const summary = await read($, memberOf(summaries, e))
+        const { card } = cards({
+          els: $.ui.resolve(e),
+          width: Math.max(40, (e.viewport?.columns ?? 100) - 2),
+          isFullWindow: false,
+          viewAgent: null,
+          labels: { ...(await read($, saved)).agents, ...(await read($, agents)) },
+          now: await $.clock.now(),
+          fullIds: await read($, full),
+          isOpen: c => !folded.includes(c.id),
+          keys: () => ({}),
+          toggle: id => update($, inlineFolded, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])),
+          toggleFull: id => update($, full, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])),
+          copy: async c => {
+            const copied = await $.ui.copy({ text: c.command, surface: e.surface })
+            $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
+          },
+          openAgent: async agentId => {
+            const shown = await $.ui.view({ agentId })
+            if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
+          },
+          summaryOf: () => summary,
+        })
+        return card(call)
+      }
+    }
     const { Box, Text } = $.ui.resolve(e)
     const row = await next(e)
     const command = (e.props.input as { command?: unknown } | undefined)?.command
@@ -225,21 +285,90 @@ export const register: Register = (on, options) => {
     )
   }).catch(($, e, next) => next(e))
 
+  // A shell block in Claude's reply keeps its drawing, with a Copy button under it that copies its
+  // source as written. A docked pane narrows the transcript, and a long line wrapped there comes
+  // out of a mouse selection with a line break in it; the button copies it whole.
+  on('ui.render', { component: 'CodeBlock' }, async ($, e, next) => {
+    if (!e.props.isClosed || !SHELL_FENCES.has(e.props.language) || e.props.source.trim() === '') return next(e)
+    const { Box, Button } = $.ui.resolve(e)
+    const block = await next(e)
+    const text = e.props.source.replace(/\n+$/, '')
+    return (
+      <Box flexDirection="column">
+        {block}
+        <Box>
+          <Button
+            key={`copy-block-${e.requestId}`.slice(0, 64)}
+            label="Copy"
+            dimColor
+            onPress={async () => {
+              const copied = await $.ui.copy({ text, surface: e.surface })
+              $.ui.toast(copied.isCopied ? 'Copied' : `Not copied: ${copied.reason}`)
+            }}
+          />
+        </Box>
+      </Box>
+    )
+  }).catch(($, e, next) => next(e))
+
+  // Inline: a standalone Bash row's result block is drawn by the card above it.
+  on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
+    if (transcriptMode !== 'inline' || e.props.tool !== 'Bash') return next(e)
+    if ((await callFor($, e.props.tool_use_id)) === null) return next(e)
+    const { Box } = $.ui.resolve(e)
+    return <Box />
+  }).catch(($, e, next) => next(e))
+
   // The transcript folds a run of calls into one count line, which hides the Bash rows and the line
-  // above. A group is unfolded where one of its Bash calls has something to say: a ▲ flag, or
-  // Haiku's summary once it is back (read for every call, so its arrival redraws the group). A run
-  // of safe, plain commands stays folded. The flag unfolds the whole group, its other calls too.
+  // above. What the run's Bash calls have to say (a ▲ flag, Haiku's summary once it is back, read
+  // for every call so its arrival redraws the group) is shown one of two ways, as the person chose:
+  // compact keeps the run folded and puts it on one dim line under the count line (each flag once,
+  // the newest summary); unfold opens the whole run, its other calls and their output too. Either
+  // way a run of safe, plain commands stays as the transcript draws it.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     if (e.props.isExpanded) return next(e)
-    let hasNote = false
+    // Inline: a run holding a Bash call the pane knows is opened, so the call's card shows.
+    if (transcriptMode === 'inline') {
+      for (const c of e.props.calls)
+        if (c.tool === 'Bash' && c.tool_use_id && (await callFor($, c.tool_use_id)) !== null)
+          return next({ ...e, props: { ...e.props, isExpanded: true } })
+      return next(e)
+    }
+    const flags: string[] = []
+    let summary = ''
+    let lastId: string | null = null
     for (const c of e.props.calls) {
       if (c.tool !== 'Bash') continue
       const command = (c.input as { command?: unknown } | undefined)?.command
       if (typeof command !== 'string') continue
-      if (analysis(c.tool_use_id ?? `command:${command}`, command).danger !== null) hasNote = true
-      else if (c.tool_use_id && (await read($, memberOf(summaries, { requestId: c.tool_use_id }))) !== '') hasNote = true
+      const flag = analysis(c.tool_use_id ?? `command:${command}`, command).danger
+      if (flag !== null && !flags.includes(flag)) flags.push(flag)
+      const said = c.tool_use_id ? await read($, memberOf(summaries, { requestId: c.tool_use_id })) : ''
+      if (said !== '') summary = said
+      if (c.tool_use_id && (flag !== null || said !== '')) lastId = c.tool_use_id
     }
-    return next(hasNote ? { ...e, props: { ...e.props, isExpanded: true } } : e)
+    if (flags.length === 0 && summary === '') return next(e)
+    if (transcriptMode === 'unfold') return next({ ...e, props: { ...e.props, isExpanded: true } })
+    const { Box, Text } = $.ui.resolve(e)
+    const line = await next(e)
+    const hover = lastId === null ? {} : { hover: { scope: scope(lastId) } }
+    return (
+      <Box flexDirection="column" {...hover}>
+        {line}
+        <Box paddingLeft={2} flexDirection="row" gap={1}>
+          {flags.length > 0 && (
+            <Text color="error" bold>
+              {flags.map(f => `▲ ${f}`).join(' ')}
+            </Text>
+          )}
+          {summary !== '' && (
+            <Text dimColor wrap="truncate-end">
+              {`✦ ${summary}`}
+            </Text>
+          )}
+        </Box>
+      </Box>
+    )
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
@@ -345,39 +474,10 @@ export const register: Register = (on, options) => {
     return ran
   }).catch(($, e, next) => next(e))
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Code, Link, Progress } = $.ui.resolve(e)
-    const kept = await read($, saved)
-    const all = merge(kept.calls, await read($, calls))
-    const flipped = await read($, toggled)
-    const fullIds = await read($, full)
-    const labels = { ...kept.agents, ...(await read($, agents)) }
-    await read($, tick)
-    const now = await $.clock.now()
-    const width = Math.max(20, e.props.bodyColumns)
-    // Over the whole window, code and its explanation always sit side by side, and output lines
-    // wrap rather than being cut at the edge.
-    const isFullWindow = e.props.placement === 'full'
-    const viewAgent = e.props.view.agentId
-    const list = (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
-    const running = list.filter(c => c.status === 'running').length
-    const newest = list[0]?.id
-    const isOpen = (call: BashCall) => (call.id === newest) !== flipped.includes(call.id)
-    // The open card nearest the top answers c, o and x while the pane holds the keyboard. One
-    // card only: two buttons of a plugin on one hotkey, the later wins. It draws them as
-    // "c: Copy command", so the keys show; the other open cards keep plain buttons.
-    const keyed = list.find(isOpen)?.id
-    const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})
-    const copy = async (call: BashCall) => {
-      const copied = await $.ui.copy({ text: call.command, surface: e.surface })
-      $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
-    }
-    const shownIds = new Set(all.map(c => c.id))
-    for (const id of parsed.keys()) if (!shownIds.has(id)) parsed.delete(id)
-
-    const toggle = (id: string) => update($, toggled, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
-    const toggleFull = (id: string) => update($, full, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
-
+  // A call's card, as the pane draws it and, in the inline transcript mode, under its row.
+  const cards = (ctx: CardContext) => {
+    const { Box, Text, Button, Code, Link, Progress } = ctx.els
+    const { width, isFullWindow, viewAgent, labels, now, fullIds, isOpen, keys, toggle, toggleFull, copy, openAgent, summaryOf } = ctx
     // A line of output in its colours; the file paths in it are links that open the file.
     const spans = (line: Line) =>
       line.length === 0 ? (
@@ -505,12 +605,6 @@ export const register: Register = (on, options) => {
             {` — ${ai[i]}`}
           </Text>
         ))
-    }
-
-    // Puts the agent's transcript in the main view, as /tasks does; the pane then follows it.
-    const openAgent = async (agentId: string) => {
-      const shown = await $.ui.view({ agentId })
-      if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
     }
 
     // One row, shared by the open and the folded card: status, time, who, what, and what went wrong.
@@ -679,6 +773,9 @@ export const register: Register = (on, options) => {
           {call.agentId !== null && (
             <Text color="suggestion" wrap="truncate-end">{`⑂ ${labels[call.agentId] ?? 'subagent'}`}</Text>
           )}
+          {summaryOf !== undefined && summaryOf(call) !== '' && (
+            <Text dimColor wrap="truncate-end">{`✦ ${summaryOf(call)}`}</Text>
+          )}
           {rows !== null ? <Box flexDirection="column">{annotated(rows, call.ai)}</Box> : apart}
           {rows === null && call.ai !== null && (
             <Box flexDirection="column" marginTop={1}>
@@ -695,6 +792,64 @@ export const register: Register = (on, options) => {
         </Box>
       )
     }
+
+
+    return { card }
+  }
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button, Code, Link, Progress } = $.ui.resolve(e)
+    const kept = await read($, saved)
+    const all = merge(kept.calls, await read($, calls))
+    const flipped = await read($, toggled)
+    const fullIds = await read($, full)
+    const labels = { ...kept.agents, ...(await read($, agents)) }
+    await read($, tick)
+    const now = await $.clock.now()
+    const width = Math.max(20, e.props.bodyColumns)
+    // Over the whole window, code and its explanation always sit side by side, and output lines
+    // wrap rather than being cut at the edge.
+    const isFullWindow = e.props.placement === 'full'
+    const viewAgent = e.props.view.agentId
+    const list = (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
+    const running = list.filter(c => c.status === 'running').length
+    const newest = list[0]?.id
+    const isOpen = (call: BashCall) => (call.id === newest) !== flipped.includes(call.id)
+    // The open card nearest the top answers c, o and x while the pane holds the keyboard. One
+    // card only: two buttons of a plugin on one hotkey, the later wins. It draws them as
+    // "c: Copy command", so the keys show; the other open cards keep plain buttons.
+    const keyed = list.find(isOpen)?.id
+    const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})
+    const copy = async (call: BashCall) => {
+      const copied = await $.ui.copy({ text: call.command, surface: e.surface })
+      $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
+    }
+    const shownIds = new Set(all.map(c => c.id))
+    for (const id of parsed.keys()) if (!shownIds.has(id)) parsed.delete(id)
+
+    const toggle = (id: string) => update($, toggled, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
+    const toggleFull = (id: string) => update($, full, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
+
+    // Puts the agent's transcript in the main view, as /tasks does; the pane then follows it.
+    const openAgent = async (agentId: string) => {
+      const shown = await $.ui.view({ agentId })
+      if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
+    }
+    const { card } = cards({
+      els: { Box, Text, Button, Code, Link, Progress },
+      width,
+      isFullWindow,
+      viewAgent,
+      labels,
+      now,
+      fullIds,
+      isOpen,
+      keys,
+      toggle,
+      toggleFull,
+      copy,
+      openAgent,
+    })
 
     const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
 

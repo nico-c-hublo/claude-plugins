@@ -290,6 +290,7 @@ test('a wide pane wraps a long line of code in its column rather than cutting it
 })
 
 const SURFACES = ['terminal', 'desktop'] as const
+const UNFOLD = { options: { transcript: 'unfold' } }
 
 // The ToolUse row the engine draws for a Bash call, as the transcript asks for it.
 const toolRow = (id: string, command: string, tool = 'Bash') => ({
@@ -400,7 +401,7 @@ const unfolded = (on: On) => {
 }
 
 for (const surface of SURFACES) {
-  test(`${surface}: a folded group with a Bash call that deletes is unfolded`, async ($, on) => {
+  test(`${surface}: unfold: a folded group with a Bash call that deletes is unfolded`, UNFOLD, async ($, on) => {
     setUp(on, ok)
     const seen = unfolded(on)
     await $.session.start({ cwd: '/', surface, isInteractive: true })
@@ -409,7 +410,7 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
-  test(`${surface}: a folded group of safe, unexplained calls stays folded`, async ($, on) => {
+  test(`${surface}: unfold: a folded group of safe, unexplained calls stays folded`, UNFOLD, async ($, on) => {
     setUp(on, ok)
     const seen = unfolded(on)
     await $.session.start({ cwd: '/', surface, isInteractive: true })
@@ -418,7 +419,7 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
-  test(`${surface}: a group unfolds once Haiku's summary of one of its Bash calls is back`, async ($, on) => {
+  test(`${surface}: unfold: a group unfolds once Haiku's summary of one of its Bash calls is back`, UNFOLD, async ($, on) => {
     const { clock, ids } = setUp(on, ok, '0: count the TODOs under src')
     const seen = unfolded(on)
     await $.session.start({ cwd: '/', surface, isInteractive: true })
@@ -429,6 +430,171 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 }
+
+// Compact, the default: the group stays one line, with what its Bash calls have to say under it.
+for (const surface of SURFACES) {
+  test(`${surface}: compact: a group with a Bash call that deletes stays folded, the flag under its line`, async ($, on) => {
+    setUp(on, ok)
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const calls = [
+      { tool: 'Read', command: 'a.ts' },
+      { id: 'b1', tool: 'Bash', command: 'rm -rf dist' },
+      { id: 'b2', tool: 'Bash', command: 'rm -f out.log' },
+    ]
+    const ui = await $.ui.mount({ ...group(calls), surface })
+    expect(seen.at(-1)).toBe(false)
+    const flags = await ui.findAll({ type: 'Text', text: /▲/ })
+    expect(flags).toHaveLength(1)
+    expect(flags[0]!.text).toBe('▲ DELETE')
+    await ui.unmount()
+  })
+
+  test(`${surface}: compact: a group of safe, unexplained calls gets no line`, async ($, on) => {
+    setUp(on, ok)
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const ui = await $.ui.mount({ ...group([{ id: 'b1', tool: 'Bash', command: 'ls' }]), surface })
+    expect(seen.at(-1)).toBe(false)
+    expect(await ui.find({ type: 'Text', text: /▲|✦/ })).toBeFalsy()
+    await ui.unmount()
+  })
+
+  test(`${surface}: compact: Haiku's summary shows under the folded line once back`, async ($, on) => {
+    const { clock, ids } = setUp(on, ok, '0: count the TODOs under src')
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    await clock.settle()
+    const ui = await $.ui.mount({ ...group([{ id: ids[0], tool: 'Bash', command: TODOS }]), surface })
+    expect(seen.at(-1)).toBe(false)
+    expect((await ui.find({ type: 'Text', text: /✦/ }))?.text).toBe('✦ count the TODOs under src')
+    await ui.unmount()
+  })
+
+  test(`${surface}: compact: an expanded group is left to the transcript`, async ($, on) => {
+    setUp(on, ok)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const ui = await $.ui.mount({ ...group([{ id: 'b1', tool: 'Bash', command: 'rm -rf dist' }], true), surface })
+    expect(await ui.find({ type: 'Text', text: /▲/ })).toBeFalsy()
+    await ui.unmount()
+  })
+}
+
+// Inline: the call's card in place of the Bash row and its output.
+const INLINE = { options: { transcript: 'inline' } }
+const result = (id: string) => ({
+  plugin: 'shell-lens',
+  component: 'ToolResult',
+  requestId: id,
+  props: { tool_use_id: id, tool: 'Bash', output: { stdout: '3\n', stderr: '', interrupted: false }, isErrored: false },
+}) as const
+
+for (const surface of SURFACES) {
+  test(`${surface}: inline: a Bash row draws its card, with the flag, the summary and the output`, INLINE, async ($, on) => {
+    const { clock, ids } = setUp(on, ok, '0: count the TODOs under src\n1: enter the folder')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: `rm -rf dist && ${TODOS}`, description: 'Clean, then count' })
+    await clock.settle()
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, `rm -rf dist && ${TODOS}`), surface })
+    expect(await row.find({ type: 'Text', text: /^Clean, then count$/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /^▲ DELETE$/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /^✦ count the TODOs under src$/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /^Output · 1 line/ })).toBeTruthy()
+    expect(scopes(await row.drawn())).toContain(`shell-lens:${id}`)
+    // Collapse folds it to its header, in the transcript only.
+    await row.press({ key: `fold-${id}` })
+    expect(await row.find({ type: 'Text', text: /^Output/ })).toBeFalsy()
+    expect(await row.find({ type: 'Text', text: /^Clean, then count$/ })).toBeTruthy()
+    await row.unmount()
+    const pane = await $.ui.mount({ ...PANE, surface })
+    expect(await pane.find({ type: 'Text', text: /^Output · 1 line/ })).toBeTruthy()
+    await pane.unmount()
+  })
+
+  test(`${surface}: inline: the result block under a known Bash row is left to the card`, INLINE, async ($, on) => {
+    const { ids } = setUp(on, ok)
+    const drawn: string[] = []
+    on('ui.render', { component: 'ToolResult' }, (_, e, next) => {
+      drawn.push((e.props as { tool_use_id: string }).tool_use_id)
+      return next(e)
+    })
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+    const known = await $.ui.mount({ ...result(ids[0]!), surface })
+    const unknown = await $.ui.mount({ ...result('gone'), surface })
+    expect(drawn).toEqual(['gone'])
+    await known.unmount()
+    await unknown.unmount()
+  })
+
+  test(`${surface}: inline: a run holding a known Bash call opens; one without stays folded`, INLINE, async ($, on) => {
+    const { ids } = setUp(on, ok)
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+    const a = await $.ui.mount({ ...group([{ tool: 'Read', command: 'a.ts' }, { id: ids[0], tool: 'Bash', command: 'ls' }]), surface })
+    expect(seen.at(-1)).toBe(true)
+    await a.unmount()
+    const b = await $.ui.mount({ ...group([{ id: 'gone', tool: 'Bash', command: 'rm -rf x' }]), surface })
+    expect(seen.at(-1)).toBe(false)
+    await b.unmount()
+  })
+
+  test(`${surface}: inline: a Bash row the pane no longer holds keeps the transcript's row`, INLINE, async ($, on) => {
+    setUp(on, ok)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const row = await $.ui.mount({ ...toolRow('gone', 'rm -rf dist'), surface })
+    expect(await row.find({ type: 'Text', text: /^▲ DELETE$/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /^Output/ })).toBeFalsy()
+    await row.unmount()
+  })
+}
+
+// A shell block in a reply: its drawing kept, with a Copy button that copies the source whole.
+const fence = (language: string, source: string, isClosed = true) => ({
+  plugin: 'shell-lens',
+  component: 'CodeBlock',
+  requestId: `fence-${language}`,
+  props: { language, source, isClosed },
+}) as const
+
+test('a shell block in a reply gets a Copy button that copies its source as written', async ($, on) => {
+  setUp(on, ok)
+  const copied: string[] = []
+  const toasts: string[] = []
+  on('ui.copy', (_, e) => {
+    copied.push((e as { text: string }).text)
+    return { value: { isCopied: true } as never }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push((e as { text: string }).text)
+    return { value: undefined as never }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const long = `claude --plugin-dir plugins/shell-lens \\\n  --settings '${'{"a":1}'.repeat(30)}'\n`
+  for (const language of ['', 'bash', 'console']) {
+    const ui = await $.ui.mount({ ...fence(language, long), surface: 'terminal' })
+    // The engine's own drawing of the block stays, first.
+    expect(((await ui.drawn()) as { children: { type: string }[] }).children[0]!.type).toBe('engine')
+    const button = (await ui.findAll({ type: 'Button' }))[0]!
+    await ui.press({ key: String((button.props as { key: string }).key) })
+    await ui.unmount()
+  }
+  expect(copied).toEqual([long.replace(/\n$/, ''), long.replace(/\n$/, ''), long.replace(/\n$/, '')])
+  expect(toasts).toEqual(['Copied', 'Copied', 'Copied'])
+})
+
+test('other fences, and a shell block still streaming, get no button', async ($, on) => {
+  setUp(on, ok)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (const f of [fence('ts', 'const a = 1\n'), fence('json', '{}\n'), fence('bash', '', false)]) {
+    const ui = await $.ui.mount({ ...f, surface: 'terminal' })
+    expect(await ui.find({ type: 'Button' })).toBeFalsy()
+    await ui.unmount()
+  }
+})
 
 // The rows where code and explanation sit side by side: a row Box holding a Code.
 const besides = async (ui: { findAll: (q: { type: string }) => Promise<{ props: unknown; text?: string }[]> }) =>
