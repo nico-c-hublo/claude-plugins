@@ -4,6 +4,8 @@ import type { CoreEngineInterface, Elements, Register, RenderChildren, StateDoll
 import type { BashCall, CallStatus } from '../types'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
+import { elapsed } from './format'
+import { outcome, persistedPath } from './outcome'
 import { linkPaths } from './paths'
 import { render, type Line } from './screen'
 import { annotate, breakLine, countSteps, danger, details, explainScript, pretty, type Joiner, type Row, type Step } from './shell'
@@ -120,13 +122,6 @@ const toggler =
     if (isOpening) explainCall($, call, isWorth(call))
   }
 
-const elapsed = (ms: number) => {
-  const s = ms / 1000
-  if (s < 10) return `${s.toFixed(1)}s`
-  if (s < 60) return `${Math.round(s)}s`
-  return `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, '0')}s`
-}
-
 const ICON: Record<CallStatus, string> = { running: '◐', ok: '✓', error: '✗', denied: '⊘', background: '↻', unknown: '?' }
 const TONE: Record<CallStatus, string> = {
   running: 'warning',
@@ -146,6 +141,13 @@ const NOTE_TONE: Record<CallStatus, string | undefined> = {
   denied: 'error',
   background: 'warning',
   unknown: undefined,
+}
+
+// A failure's exit code on its header; `exit ?` when its text did not say.
+const exitOf = (call: BashCall) => {
+  if (call.exitCode === 'unknown') return 'exit ?'
+  if (call.exitCode === null || call.exitCode === 0) return null
+  return `exit ${call.exitCode}`
 }
 
 // How long a call took, or has run so far; a call whose end is unknown has no time to show.
@@ -547,46 +549,10 @@ export const register: Register = (on, options) => {
 
     try {
       const endedAt = await $.clock.now()
-      if (ran.deny !== undefined) {
-        await patch($, id, () => ({ status: 'denied', endedAt, note: ran.deny }))
-      } else if (ran.isError) {
-        const text = ran.text ?? ''
-        const code = /Exit code (\d+)/.exec(text)
-        await patch($, id, () => ({
-          status: 'error',
-          endedAt,
-          exitCode: code ? Number(code[1]) : null,
-          stdout: tail(text.replace(/^Exit code \d+\n?/, '')),
-        }))
-      } else {
-        const r = (ran.result ?? {}) as Partial<{
-          stdout: string
-          stderr: string
-          interrupted: boolean
-          backgroundTaskId: string
-          backgroundOutputPath: string
-          persistedOutputPath: string
-          returnCodeInterpretation: string
-          timedOutAfterMs: number
-        }>
-        let stdout = r.stdout ?? ran.text ?? ''
-        if (r.persistedOutputPath) stdout = (await $.fs.read(r.persistedOutputPath).catch(() => null)) ?? stdout
-        const notes = [
-          r.interrupted ? 'Interrupted.' : '',
-          r.returnCodeInterpretation ?? '',
-          r.timedOutAfterMs ? `Timed out after ${elapsed(r.timedOutAfterMs)}, moved to the background.` : '',
-          r.backgroundTaskId ? `Running in the background (task ${r.backgroundTaskId}).` : '',
-        ].filter(Boolean)
-        const isBackground = Boolean(r.backgroundTaskId)
-        await patch($, id, () => ({
-          status: isBackground ? 'background' : 'ok',
-          endedAt,
-          stdout: tail(stdout),
-          stderr: tail(r.stderr ?? ''),
-          note: notes.join(' '),
-          backgroundPath: r.backgroundOutputPath ?? null,
-        }))
-      }
+      const path = persistedPath(ran)
+      const persisted = path === null ? null : await $.fs.read(path).catch(() => null)
+      const fields = outcome(ran, persisted)
+      await patch($, id, () => ({ ...fields, endedAt, stdout: tail(fields.stdout), stderr: tail(fields.stderr) }))
     } catch {
       // Same: never let the view change what the model gets.
     }
@@ -734,6 +700,7 @@ export const register: Register = (on, options) => {
       // its task in the open card.
       const agentType = call.agentId ? (labels[call.agentId] ?? 'subagent').split(': ')[0]! : null
       const flag = analysis(call.id, call.command).danger
+      const exit = exitOf(call)
       const status = [
         <Text color={TONE[call.status]} bold>
           {ICON[call.status]}
@@ -749,10 +716,10 @@ export const register: Register = (on, options) => {
             {title}
           </Text>
         </Box>,
-        ...(call.exitCode !== null && call.exitCode !== 0
+        ...(exit !== null
           ? [
               <Box flexShrink={0}>
-                <Text color="error">{`exit ${call.exitCode}`}</Text>
+                <Text color="error">{exit}</Text>
               </Box>,
             ]
           : []),
