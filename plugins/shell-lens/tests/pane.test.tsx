@@ -1073,6 +1073,39 @@ test('the history is kept with the conversation, and comes back on a resume', as
   await ui.unmount()
 })
 
+const COMMAND_CUT = '\n# … the rest of this command was not kept with the conversation'
+
+test('one very long command is kept cut short, one still too large is left out, and the others stay', async ($, on) => {
+  const { clock } = setUp(on, ok, '1: write the file')
+  type Kept = { value: { calls: { command: string; description: string; ai: Record<number, string> | null }[] } }
+  const writes: Kept[] = []
+  on('state.set', (_, e, next) => {
+    const w = e as { plugin: string; key: string; value: unknown }
+    if (w.plugin === 'shell-lens' && w.key === 'saved') writes.push(w.value as Kept)
+    return next(e)
+  })
+  const long = `cat > mid.txt <<'EOF'\n${'x'.repeat(10_000)}\nEOF`
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: long, description: 'Write a long file' })
+  await $.tool.call({ tool: 'Bash', command: `cat > big.txt <<'EOF'\n${'x'.repeat(100_000)}\nEOF`, description: 'Write a big file' })
+  await $.tool.call({ tool: 'Bash', command: 'echo three', description: 'y'.repeat(100_000) })
+  await $.tool.call({ tool: 'Bash', command: 'echo four', description: 'Fourth' })
+  await clock.settle()
+
+  const last = writes.at(-1)!
+  expect(JSON.stringify(last).length <= 90_000).toBe(true)
+  const [mid, big] = last.value.calls
+  expect(last.value.calls.map(c => c.description)).toEqual(['Write a long file', 'Write a big file', 'Fourth'])
+  // Under the cut, a long command is kept whole, with Haiku's lines.
+  expect(mid!.command).toBe(long)
+  expect(mid!.ai).toEqual({ 0: 'write the file' })
+  // Over it, only its start, and none of Haiku's lines: they follow the whole command's lines.
+  expect(big!.command.length).toBe(16_000)
+  expect(big!.command.startsWith("cat > big.txt <<'EOF'\nxxx")).toBe(true)
+  expect(big!.command.endsWith(COMMAND_CUT)).toBe(true)
+  expect(big!.ai).toBeNull()
+})
+
 test('commands that run at once never send the kept history back to an older list', async ($, on) => {
   setUp(on, command => ({ result: { stdout: `out of ${command}\n`, stderr: '', interrupted: false } }))
   type Kept = { value: { calls: { command: string; status: string; stdout: string }[] } }

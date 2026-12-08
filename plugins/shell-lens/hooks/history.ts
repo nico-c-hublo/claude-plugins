@@ -12,6 +12,13 @@ export const SHOWN_CALLS = 40
 // the whole under the engine's 100,000 characters a value.
 const SAVED_OUTPUT = 2_000
 const SAVED_SIZE = 90_000
+// A command longer than SAVED_COMMAND (a long heredoc, say) is kept as its start, with a last line
+// saying the rest was not kept. The cut one is exactly SAVED_COMMAND long, so it is never cut twice.
+const SAVED_COMMAND = 16_000
+const COMMAND_CUT = '\n# … the rest of this command was not kept with the conversation'
+// The most one kept call may take: one still larger (a long description or note) is left out on its
+// own, rather than with every call before it.
+const SAVED_CALL = SAVED_SIZE / 2
 
 // Change the tag when BashCall's fields change: a reload then starts from an empty list. A value
 // added to a field's type needs no new tag: what older code wrote still reads the same. The other way
@@ -45,9 +52,30 @@ const merge = (kept: BashCall[], live: BashCall[]): BashCall[] => {
   return [...restored, ...live].sort((a, b) => a.startedAt - b.startedAt)
 }
 
-// The history as it is kept: the last calls shown, each output's tail, oldest dropped past the size.
+// The start of a command, cut to SAVED_COMMAND with a last line saying so.
+const head = (command: string) =>
+  command.length > SAVED_COMMAND ? command.slice(0, SAVED_COMMAND - COMMAND_CUT.length) + COMMAND_CUT : command
+
+// One call as saved with the conversation: its command's start and each output's tail. Haiku's lines
+// follow the lines of the whole command, so a cut command keeps none: its card may ask again.
+const forSaving = (c: BashCall): BashCall => {
+  const command = head(c.command)
+  return {
+    ...c,
+    command,
+    ai: command === c.command ? c.ai : null,
+    stdout: tail(c.stdout, SAVED_OUTPUT),
+    stderr: tail(c.stderr, SAVED_OUTPUT),
+  }
+}
+
+// The history as it is kept: the last calls shown, each one cut short, a call too large even then
+// left out, and the oldest dropped past the size.
 const compact = (list: BashCall[], labels: Record<string, string>) => {
-  let kept = list.slice(-SHOWN_CALLS).map(c => ({ ...c, stdout: tail(c.stdout, SAVED_OUTPUT), stderr: tail(c.stderr, SAVED_OUTPUT) }))
+  let kept = list
+    .slice(-SHOWN_CALLS)
+    .map(forSaving)
+    .filter(c => JSON.stringify(c).length <= SAVED_CALL)
   const value = () => ({
     calls: kept,
     agents: Object.fromEntries(Object.entries(labels).filter(([id]) => kept.some(c => c.agentId === id))),
