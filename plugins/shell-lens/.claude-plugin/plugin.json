@@ -1,6 +1,6 @@
 {
   "name": "shell-lens",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "author": {
     "name": "nico-c-hublo"
   },
@@ -19,6 +19,13 @@
       "description": "complex: Haiku explains commands of 3 or more steps or with nested scripts. always: every command. off: the built-in breakdown only.",
       "options": ["complex", "always", "off"],
       "default": "complex"
+    },
+    "transcript": {
+      "type": "string",
+      "title": "Tool runs in the transcript",
+      "description": "compact: a folded run of tool calls stays one line, with the delete warning and Haiku's summary on a dim line under it. unfold: a run with a warning or a summary opens, all its calls and their output.",
+      "options": ["compact", "unfold"],
+      "default": "compact"
     },
     "outputLines": {
       "type": "string",

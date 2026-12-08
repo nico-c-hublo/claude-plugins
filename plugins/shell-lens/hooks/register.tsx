@@ -115,6 +115,7 @@ const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
 export const register: Register = (on, options) => {
   const explainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
+  const transcriptMode = options.transcript === 'unfold' ? 'unfold' : 'compact'
   // What each background output file held at the last poll.
   const seen = new Map<string, string>()
   // Each call's breakdown, read once rather than on every redraw of the pane (a tick a second
@@ -226,20 +227,48 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   // The transcript folds a run of calls into one count line, which hides the Bash rows and the line
-  // above. A group is unfolded where one of its Bash calls has something to say: a ▲ flag, or
-  // Haiku's summary once it is back (read for every call, so its arrival redraws the group). A run
-  // of safe, plain commands stays folded. The flag unfolds the whole group, its other calls too.
+  // above. What the run's Bash calls have to say (a ▲ flag, Haiku's summary once it is back, read
+  // for every call so its arrival redraws the group) is shown one of two ways, as the person chose:
+  // compact keeps the run folded and puts it on one dim line under the count line (each flag once,
+  // the newest summary); unfold opens the whole run, its other calls and their output too. Either
+  // way a run of safe, plain commands stays as the transcript draws it.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     if (e.props.isExpanded) return next(e)
-    let hasNote = false
+    const flags: string[] = []
+    let summary = ''
+    let lastId: string | null = null
     for (const c of e.props.calls) {
       if (c.tool !== 'Bash') continue
       const command = (c.input as { command?: unknown } | undefined)?.command
       if (typeof command !== 'string') continue
-      if (analysis(c.tool_use_id ?? `command:${command}`, command).danger !== null) hasNote = true
-      else if (c.tool_use_id && (await read($, memberOf(summaries, { requestId: c.tool_use_id }))) !== '') hasNote = true
+      const flag = analysis(c.tool_use_id ?? `command:${command}`, command).danger
+      if (flag !== null && !flags.includes(flag)) flags.push(flag)
+      const said = c.tool_use_id ? await read($, memberOf(summaries, { requestId: c.tool_use_id })) : ''
+      if (said !== '') summary = said
+      if (c.tool_use_id && (flag !== null || said !== '')) lastId = c.tool_use_id
     }
-    return next(hasNote ? { ...e, props: { ...e.props, isExpanded: true } } : e)
+    if (flags.length === 0 && summary === '') return next(e)
+    if (transcriptMode === 'unfold') return next({ ...e, props: { ...e.props, isExpanded: true } })
+    const { Box, Text } = $.ui.resolve(e)
+    const line = await next(e)
+    const hover = lastId === null ? {} : { hover: { scope: scope(lastId) } }
+    return (
+      <Box flexDirection="column" {...hover}>
+        {line}
+        <Box paddingLeft={2} flexDirection="row" gap={1}>
+          {flags.length > 0 && (
+            <Text color="error" bold>
+              {flags.map(f => `▲ ${f}`).join(' ')}
+            </Text>
+          )}
+          {summary !== '' && (
+            <Text dimColor wrap="truncate-end">
+              {`✦ ${summary}`}
+            </Text>
+          )}
+        </Box>
+      </Box>
+    )
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {

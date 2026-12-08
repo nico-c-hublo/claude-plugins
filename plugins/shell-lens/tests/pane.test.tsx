@@ -290,6 +290,7 @@ test('a wide pane wraps a long line of code in its column rather than cutting it
 })
 
 const SURFACES = ['terminal', 'desktop'] as const
+const UNFOLD = { options: { transcript: 'unfold' } }
 
 // The ToolUse row the engine draws for a Bash call, as the transcript asks for it.
 const toolRow = (id: string, command: string, tool = 'Bash') => ({
@@ -400,7 +401,7 @@ const unfolded = (on: On) => {
 }
 
 for (const surface of SURFACES) {
-  test(`${surface}: a folded group with a Bash call that deletes is unfolded`, async ($, on) => {
+  test(`${surface}: unfold: a folded group with a Bash call that deletes is unfolded`, UNFOLD, async ($, on) => {
     setUp(on, ok)
     const seen = unfolded(on)
     await $.session.start({ cwd: '/', surface, isInteractive: true })
@@ -409,7 +410,7 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
-  test(`${surface}: a folded group of safe, unexplained calls stays folded`, async ($, on) => {
+  test(`${surface}: unfold: a folded group of safe, unexplained calls stays folded`, UNFOLD, async ($, on) => {
     setUp(on, ok)
     const seen = unfolded(on)
     await $.session.start({ cwd: '/', surface, isInteractive: true })
@@ -418,7 +419,7 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
-  test(`${surface}: a group unfolds once Haiku's summary of one of its Bash calls is back`, async ($, on) => {
+  test(`${surface}: unfold: a group unfolds once Haiku's summary of one of its Bash calls is back`, UNFOLD, async ($, on) => {
     const { clock, ids } = setUp(on, ok, '0: count the TODOs under src')
     const seen = unfolded(on)
     await $.session.start({ cwd: '/', surface, isInteractive: true })
@@ -426,6 +427,56 @@ for (const surface of SURFACES) {
     await clock.settle()
     const ui = await $.ui.mount({ ...group([{ id: ids[0], tool: 'Bash', command: TODOS }]), surface })
     expect(seen.at(-1)).toBe(true)
+    await ui.unmount()
+  })
+}
+
+// Compact, the default: the group stays one line, with what its Bash calls have to say under it.
+for (const surface of SURFACES) {
+  test(`${surface}: compact: a group with a Bash call that deletes stays folded, the flag under its line`, async ($, on) => {
+    setUp(on, ok)
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const calls = [
+      { tool: 'Read', command: 'a.ts' },
+      { id: 'b1', tool: 'Bash', command: 'rm -rf dist' },
+      { id: 'b2', tool: 'Bash', command: 'rm -f out.log' },
+    ]
+    const ui = await $.ui.mount({ ...group(calls), surface })
+    expect(seen.at(-1)).toBe(false)
+    const flags = await ui.findAll({ type: 'Text', text: /▲/ })
+    expect(flags).toHaveLength(1)
+    expect(flags[0]!.text).toBe('▲ DELETE')
+    await ui.unmount()
+  })
+
+  test(`${surface}: compact: a group of safe, unexplained calls gets no line`, async ($, on) => {
+    setUp(on, ok)
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const ui = await $.ui.mount({ ...group([{ id: 'b1', tool: 'Bash', command: 'ls' }]), surface })
+    expect(seen.at(-1)).toBe(false)
+    expect(await ui.find({ type: 'Text', text: /▲|✦/ })).toBeFalsy()
+    await ui.unmount()
+  })
+
+  test(`${surface}: compact: Haiku's summary shows under the folded line once back`, async ($, on) => {
+    const { clock, ids } = setUp(on, ok, '0: count the TODOs under src')
+    const seen = unfolded(on)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    await clock.settle()
+    const ui = await $.ui.mount({ ...group([{ id: ids[0], tool: 'Bash', command: TODOS }]), surface })
+    expect(seen.at(-1)).toBe(false)
+    expect((await ui.find({ type: 'Text', text: /✦/ }))?.text).toBe('✦ count the TODOs under src')
+    await ui.unmount()
+  })
+
+  test(`${surface}: compact: an expanded group is left to the transcript`, async ($, on) => {
+    setUp(on, ok)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const ui = await $.ui.mount({ ...group([{ id: 'b1', tool: 'Bash', command: 'rm -rf dist' }], true), surface })
+    expect(await ui.find({ type: 'Text', text: /▲/ })).toBeFalsy()
     await ui.unmount()
   })
 }
