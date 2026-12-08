@@ -65,7 +65,10 @@ In the desktop app, where `/plugin` does not run: click + next to the prompt box
 ```
 claude plugin validate plugins/shell-lens
 claude plugin test plugins/shell-lens
+npx -p typescript tsc -p plugins/shell-lens
 ```
+
+`claude plugin test` runs the tests but checks no types: `tsc` type-checks the hooks (`register.tsx` included), the state contract in `types/` and the tests. It reads the types Claude Code writes to `.claude-plugin/types/` (ignored by git) when it loads the plugin from this folder; in a fresh clone or worktree, start one session with `claude --plugin-dir plugins/shell-lens` first.
 
 `hooks/shell.ts` reads the shell, `hooks/glossary.ts` holds the command and flag explanations (add the tools you use there), `hooks/screen.ts` is the terminal emulator, `hooks/explain.ts` asks Haiku and reads its answer, `hooks/paths.ts` finds the file paths in the output, and `hooks/register.tsx` holds the hooks and the pane.
 
