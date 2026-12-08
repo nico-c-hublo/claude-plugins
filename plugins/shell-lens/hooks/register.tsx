@@ -5,9 +5,9 @@ import type { BashCall } from '../types'
 import { card, ICON, scope, timeOf, titleOf, TONE, type Breakdown, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
-import { add, callFor, KEEP_CALLS, known, live, nameAgent, patch, SHOWN_CALLS, tail } from './history'
+import { add, allCalls, callFor, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
 import { outcome, persistedPath } from './outcome'
-import { annotate, countSteps, danger, explainScript } from './shell'
+import { annotate, countSteps, explainScript, firstDanger } from './shell'
 
 const PANE = 'shell-lens'
 const TITLE = 'Bash'
@@ -17,7 +17,6 @@ const PARSED_MAX = 2 * KEEP_CALLS
 const ASKED_MAX = 2 * KEEP_CALLS
 const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
-// The fences a reply's Copy button goes under: shell, or no language named.
 const SHELL_FENCES = new Set(['', 'bash', 'sh', 'zsh', 'shell', 'console', 'fish'])
 
 // The state the hooks read and write here. The calls, the subagents' labels and the history kept
@@ -84,10 +83,8 @@ const refreshPaneShown = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>
   if ((await read($, paneShown)) !== isShown) await update($, paneShown, () => isShown)
 }
 
-// Once per call: the call is claimed in `asked`, which outlives a reload, before the request goes,
-// so two callers at once (a press and a redraw) send one. A call a resume brought back may already
-// hold Haiku's lines. The claim and the request come after the hook, the press or the drawing that
-// asked: none of them waits on the model, and a drawing writes nothing.
+// Claimed in `asked` before the request goes, so two callers at once send one. Deferred: neither the
+// hook, a press nor a drawing waits on the model, and a drawing writes nothing.
 const explainCall = ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>, call: BashCall, isWorth: boolean) => {
   if (!isWorth || call.ai !== null) return
   $.clock.after(0, () => {
@@ -123,15 +120,15 @@ export const register: Register = (on, options) => {
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
   const transcriptMode = options.transcript === 'unfold' || options.transcript === 'inline' ? options.transcript : 'compact'
   const polledText = new Map<string, string>()
-  // Read once rather than on every redraw of the pane (a tick a second while something runs) or of
-  // the transcript's Bash rows.
+  // Read once rather than on every redraw (a tick a second while something runs); starts over on a
+  // reload, as the module's variables do.
   const parsed = new Map<string, Breakdown & { command: string }>()
   const analysis = (id: string, command: string): Breakdown => {
     let entry = parsed.get(id)
     parsed.delete(id)
     if (!entry || entry.command !== command) {
       const steps = explainScript(command)
-      entry = { command, steps, rows: annotate(command), danger: danger(steps) }
+      entry = { command, steps, rows: annotate(command), danger: firstDanger(steps) }
     }
     // Set again, so the map's order is the order last read: its first key is the least recent.
     parsed.set(id, entry)
@@ -159,9 +156,10 @@ export const register: Register = (on, options) => {
 
     $.clock.every(1_000, () => {
       void (async () => {
-        const list = await live($)
+        const list = await sessionCalls($)
         if (!list.some(c => c.status === 'running')) return
         await update($, tick, n => n + 1)
+        // While one runs, the status line counts it unless the pane shows.
         await refreshPaneShown($).catch(() => undefined)
       })().catch(() => undefined)
     })
@@ -169,7 +167,7 @@ export const register: Register = (on, options) => {
     $.clock.every(POLL_MS, () => {
       void (async () => {
         const now = await $.clock.now()
-        const polled = (await live($)).filter(
+        const polled = (await sessionCalls($)).filter(
           c => c.status === 'background' && c.backgroundPath && now - c.startedAt <= POLL_FOR_MS,
         )
         for (const id of polledText.keys()) if (!polled.some(c => c.id === id)) polledText.delete(id)
@@ -197,7 +195,7 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
-    const list = await live($)
+    const list = await sessionCalls($)
     const isShown = await read($, paneShown)
     const running = list.filter(c => c.status === 'running').length
     if (running === 0 || isShown || e.props.maxRows === 0) return next(e)
@@ -208,13 +206,12 @@ export const register: Register = (on, options) => {
     return next({ ...e, props: { ...e.props, text: rows.join('\n') } })
   }).catch(($, e, next) => next(e))
 
-  // Under the pointer, the row and the call's card in the pane light together.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.props.tool !== 'Bash') return next(e)
     // Inline cards start folded, so the transcript does not scroll past whole cards while Claude
     // works. A call gone from the list keeps the row.
     if (transcriptMode === 'inline') {
-      const { calls: all, labels } = await known($)
+      const { calls: all, labels } = await allCalls($)
       const call = all.find(c => c.id === e.props.tool_use_id)
       if (call !== undefined) {
         if (call.status === 'running') await read($, tick)
@@ -283,12 +280,8 @@ export const register: Register = (on, options) => {
     return <Box />
   }).catch(($, e, next) => next(e))
 
-  // The transcript folds a run of calls into one count line, which hides the Bash rows and the line
-  // above. What the run's Bash calls have to say (a ▲ flag, Haiku's summary once it is back, read
-  // for every call so its arrival redraws the group) is shown one of two ways, as the person chose:
-  // compact keeps the run folded and puts it on one dim line under the count line (each flag once,
-  // the newest summary); unfold opens the whole run, its other calls and their output too. Either
-  // way a run of safe, plain commands stays as the transcript draws it.
+  // A folded run hides its Bash rows: compact adds their flags and newest summary under the count line,
+  // unfold opens the run. A run of safe, plain commands stays as the transcript draws it.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     if (e.props.isExpanded) return next(e)
     // Inline: a run holding a Bash call the pane knows is opened, so the call's card shows.
@@ -307,6 +300,7 @@ export const register: Register = (on, options) => {
       if (typeof command !== 'string') continue
       const flag = analysis(c.tool_use_id ?? `command:${command}`, command).danger
       if (flag !== null && !flags.includes(flag)) flags.push(flag)
+      // Read for every call, so any summary arriving redraws the group.
       const said = c.tool_use_id ? await read($, memberOf(summaries, { requestId: c.tool_use_id })) : ''
       if (said !== '') summary = said
       if (c.tool_use_id && (flag !== null || said !== '')) lastId = c.tool_use_id
@@ -363,8 +357,8 @@ export const register: Register = (on, options) => {
     try {
       const endedAt = await $.clock.now()
       const path = persistedPath(ran)
-      const persisted = path === null ? null : await $.fs.read(path).catch(() => null)
-      const fields = outcome(ran, persisted)
+      const persistedText = path === null ? null : await $.fs.read(path).catch(() => null)
+      const fields = outcome(ran, persistedText)
       await patch($, id, () => ({ ...fields, endedAt, stdout: tail(fields.stdout), stderr: tail(fields.stderr) }))
     } catch {
       // Same: never let the view change what the model gets.
@@ -374,7 +368,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Code, Link, Progress } = $.ui.resolve(e)
-    const { calls: all, labels } = await known($)
+    const { calls: all, labels } = await allCalls($)
     const flipped = await read($, toggled)
     const fullIds = await read($, full)
     const askingIds = await read($, asking)
@@ -402,11 +396,8 @@ export const register: Register = (on, options) => {
       actions: actionsFor($, e.surface, id => update($, toggled, flip(id)), isOpen, isWorthAsking),
     }
 
-    // Inline: a card can be open here without a press: the newest, by default, and one folded by
-    // hand once a newer command takes the top. With the pane hidden when its command started, nothing
-    // asked: the cards drawn open ask now, once each, while the pane is the one in front (a tab
-    // behind another is not read). Not the desktop's minimized pane, which draws no card; compact and
-    // unfold asked at the start.
+    // Inline, a card can be open without a press, and nothing asked if the pane was hidden when its
+    // command started: ask now, while the pane is in front. A minimized pane draws no card.
     if (transcriptMode === 'inline' && e.props.placement !== 'widget') {
       const askedIds = await read($, asked)
       const unasked = list.filter(c => isOpen(c) && c.ai === null && !askedIds.includes(c.id) && isWorthAsking(c))

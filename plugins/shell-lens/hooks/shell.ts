@@ -61,6 +61,7 @@ export const tokenize = (src: string): Token[] => {
 
   // Their bodies start on the line after the one that opened them.
   const skipHeredocBodies = () => {
+    i++
     for (const tag of heredocs.splice(0)) {
       while (i < src.length) {
         const end = src.indexOf('\n', i)
@@ -161,7 +162,6 @@ export const tokenize = (src: string): Token[] => {
       continue
     }
     if (c === '\n' && heredocs.length > 0) {
-      i++
       skipHeredocBodies()
       tokens.push({ kind: 'op', op: '\n' })
       continue
@@ -197,7 +197,6 @@ export const tokenize = (src: string): Token[] => {
     const before = i
     const word = readWord()
     if (i === before) {
-      // Something readWord cannot start on: keep it as a word of one character.
       tokens.push({ kind: 'word', word: { raw: c, value: c, subs: [] } })
       i++
     } else tokens.push({ kind: 'word', word })
@@ -267,7 +266,6 @@ export const explainScript = (src: string, depth = 0): Step[] => {
         continue
       }
       if (simple.words.length === 0 && (v === 'for' || v === 'select')) {
-        // for NAME in WORDS ; do ... done
         const name = tokens[i + 1]?.kind === 'word' ? (tokens[i + 1] as { word: Word }).word.value : '?'
         let j = i + 2
         const list: string[] = []
@@ -423,8 +421,6 @@ const xargsCommandAt = (values: string[]): number => {
 
 const quoteAll = (values: string[]) => values.map(v => (/^[\w@%+=:,./{}-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`)).join(' ')
 
-// The command laid out to read: each top-level command on its own line, pipes and && / ||
-// leading the line they join, nested groups indented. Heredoc bodies and quotes are kept as is.
 export const pretty = (src: string): string => {
   const out: string[] = []
   let line = ''
@@ -534,9 +530,9 @@ export const pretty = (src: string): string => {
 
 export const countSteps = (steps: Step[]): number => steps.reduce((n, s) => n + 1 + countSteps(s.nested), 0)
 
-export const danger = (steps: Step[]): Uppercase<Danger> | null => {
+export const firstDanger = (steps: Step[]): Uppercase<Danger> | null => {
   for (const s of steps) {
-    const found = (s.danger?.toUpperCase() as Uppercase<Danger> | undefined) ?? danger(s.nested)
+    const found = (s.danger?.toUpperCase() as Uppercase<Danger> | undefined) ?? firstDanger(s.nested)
     if (found) return found
   }
   return null

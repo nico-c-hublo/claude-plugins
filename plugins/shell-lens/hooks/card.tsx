@@ -1,6 +1,6 @@
 import type { Elements, RenderChildren } from 'claude-code'
 
-import type { BashCall, CallStatus } from '../types'
+import type { AgentLabels, BashCall, CallStatus } from '../types'
 import { elapsed } from './format'
 import type { Danger } from './glossary'
 import { linkPaths } from './paths'
@@ -25,7 +25,7 @@ export type CardContext = {
     analysis: (id: string, command: string) => Breakdown
     cwd: string
     now: number
-    labels: Record<string, string>
+    labels: AgentLabels
     // The subagent whose view the pane follows: its tag stays text there.
     viewAgent: string | null | undefined
     askingIds: string[]
@@ -85,7 +85,7 @@ const OP: Record<Joiner, string> = { first: '', and: '&& ', or: '|| ', then: '',
 // having taken its longest line, up to CODE_SHARE of the card; under the code otherwise.
 const MIN_TEXT = 30
 const CODE_SHARE = 0.55
-const GAP = 2
+const CODE_TEXT_GAP = 2
 
 const JOIN_TEXT: Record<Joiner, string> = {
   first: '',
@@ -134,8 +134,7 @@ const steps = (Text: CardElements['Text'], items: Step[], depth: number): Render
     return rows
   })
 
-// What a step does, in Haiku's words when it answered for the line (marked ✦), else the
-// glossary's; then its flags and redirections, dim, which stay the glossary's facts.
+// Flags and redirections stay the glossary's facts, even on a line Haiku explains.
 const explanation = (Text: CardElements['Text'], s: Step, lead = '', ai?: string) => {
   const more = details(s)
   const what =
@@ -168,8 +167,8 @@ const annotated = (els: CardElements, { width, isFullWindow }: CardContext['layo
   const { Box, Text, Code } = els
   // The card's border and padding take four columns, the gap between code and text two.
   const fullWidth = width - 4
-  const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)), Math.floor((fullWidth - GAP) * CODE_SHARE))
-  const isWide = isFullWindow || fullWidth - GAP - codeWidth >= MIN_TEXT
+  const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)), Math.floor((fullWidth - CODE_TEXT_GAP) * CODE_SHARE))
+  const isWide = isFullWindow || fullWidth - CODE_TEXT_GAP - codeWidth >= MIN_TEXT
   const out: RenderChildren[] = []
   let bare: string[] = []
   const flush = () => {
@@ -186,7 +185,7 @@ const annotated = (els: CardElements, { width, isFullWindow }: CardContext['layo
     const said = ai?.[i]
     if (isWide) {
       out.push(
-        <Box flexDirection="row" gap={GAP}>
+        <Box flexDirection="row" gap={CODE_TEXT_GAP}>
           <Box width={codeWidth} flexShrink={0}>
             <Code source={breakLine(row.code, codeWidth)} language="bash" />
           </Box>
@@ -209,8 +208,7 @@ const annotated = (els: CardElements, { width, isFullWindow }: CardContext['layo
   return out
 }
 
-// Where the lines cannot be annotated: Haiku's answers apart, each after its line of code.
-const haiku = (Text: CardElements['Text'], command: string, ai: Record<number, string>) => {
+const haikuLinesApart = (Text: CardElements['Text'], command: string, ai: Record<number, string>) => {
   const code = pretty(command).split('\n')
   return Object.keys(ai)
     .map(Number)
@@ -360,7 +358,7 @@ const output = (call: BashCall, { els, layout, facts, person, actions }: CardCon
 export const card = (call: BashCall, ctx: CardContext) => {
   const { els, layout, facts, person, actions } = ctx
   const { Box, Text, Button, Code } = els
-  // Folded: the header alone, its icon under the open card's (border and padding).
+  // paddingLeft lines the icon up with the open card's, inside its border.
   if (!person.isOpen(call)) {
     return (
       <Box flexDirection="column" paddingLeft={1} hover={{ scope: scope(call.id), backgroundColor: 'subtle' }}>
@@ -394,7 +392,7 @@ export const card = (call: BashCall, ctx: CardContext) => {
       {rows === null && call.ai !== null && (
         <Box flexDirection="column" marginTop={1}>
           <Text dimColor>Explained by Haiku</Text>
-          {haiku(Text, call.command, call.ai)}
+          {haikuLinesApart(Text, call.command, call.ai)}
         </Box>
       )}
       {call.note !== '' && (

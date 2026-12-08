@@ -1,13 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, StateDollar } from 'claude-code'
 
-import type { BashCall } from '../types'
+import type { AgentLabels, BashCall } from '../types'
 
 export const KEEP_CALLS = 100
 const KEEP_OUTPUT = 64_000
+// Also how many calls the conversation keeps, so a resume shows what the pane showed.
 export const SHOWN_CALLS = 40
-// The engine keeps at most 100,000 characters a value.
 const SAVED_OUTPUT = 2_000
+// The engine keeps at most 100,000 characters a value.
 const SAVED_SIZE = 90_000
 // A command longer than SAVED_COMMAND (a long heredoc, say) is kept as its start, with a last line
 // saying the rest was not kept. The cut one is exactly SAVED_COMMAND long, so it is never cut twice.
@@ -17,12 +18,11 @@ const COMMAND_CUT = '\n# … the rest of this command was not kept with the conv
 // own, rather than with every call before it.
 const SAVED_CALL = SAVED_SIZE / 2
 
-// Change the tag when BashCall's fields change: a reload then starts from an empty list. A value
-// added to a field's type needs no new tag: what older code wrote still reads the same. The other way
-// round, older code reading a newer status draws it with no icon or tone: the tag does not guard that.
-// This module is the only writer of `calls`, `saved` and `agents`: a call changes through `change`,
-// a label through `nameAgent`. The functions that take $ are declarations: the engine follows $
-// past an import into those alone.
+// This module alone writes `calls`, `saved` and `agents`. Its functions that take $ are declarations:
+// the engine follows $ past an import into those alone.
+
+// Change the tag when BashCall's fields change: a reload then starts from an empty list. A value added
+// to a field's type needs no new tag, but older code draws a newer status with no icon.
 const calls = atom({ plugin: 'shell-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
 const saved = atom({ plugin: 'shell-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
 const agents = atom({ plugin: 'shell-lens', key: 'agents' } as const, {})
@@ -31,9 +31,8 @@ export const tail = (text: string, max = KEEP_OUTPUT) => (text.length > max ? te
 
 const CUT_OFF = 'Its result was not kept: the conversation closed while it ran.'
 
-// A call running when the conversation closed may have succeeded as well as failed: it comes back
-// as neither. Up to 0.10.0 such a call was kept as failed, with the same note. A call in the
-// background keeps the output it had printed.
+// A call running when the conversation closed may have succeeded or failed: it comes back as
+// neither, as does one kept as failed with the same note up to 0.10.0.
 const merge = (kept: BashCall[], live: BashCall[]): BashCall[] => {
   const ids = new Set(live.map(c => c.id))
   const restored = kept
@@ -62,7 +61,7 @@ const forSaving = (c: BashCall): BashCall => {
   }
 }
 
-const compact = (list: BashCall[], labels: Record<string, string>) => {
+const compact = (list: BashCall[], labels: AgentLabels) => {
   let kept = list
     .slice(-SHOWN_CALLS)
     .map(forSaving)
@@ -112,17 +111,15 @@ export function patch($: StateDollar, id: string, fn: (call: BashCall) => Partia
   return change($, patching(id, fn), patching(id, fn))
 }
 
-// The calls this session ran, without those a resume or a fork brought back: what still runs.
-export function live($: StateDollar) {
+export function sessionCalls($: StateDollar) {
   return read($, calls)
 }
 
-// The calls and the subagents' labels: the session's own, with those a resume or a fork brought back.
-export async function known($: StateDollar) {
+export async function allCalls($: StateDollar) {
   const kept = await read($, saved)
   return { calls: merge(kept.calls, await read($, calls)), labels: { ...kept.agents, ...(await read($, agents)) } }
 }
 
 export async function callFor($: StateDollar, id: string) {
-  return (await known($)).calls.find(c => c.id === id) ?? null
+  return (await allCalls($)).calls.find(c => c.id === id) ?? null
 }

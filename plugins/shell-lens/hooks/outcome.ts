@@ -18,16 +18,8 @@ const EXIT_CODE = /Exit code (\d+)/
 // command's own words stay.
 const EXIT_LINE = /^Exit code \d+(?:\n|$)/
 
-// The record of a command that ran, typed by the platform. A hook ahead of this one may answer a
-// record of its own that leaves fields out: each is read as possibly missing.
-//
-// Two of its fields are @internal in the platform's types, and may go away:
-// - backgroundOutputPath: without it, a command in the background shows the output it had printed
-//   when it went there, and the pane stops reading what it prints after.
-// - stdoutHoldsOutputEnd, not read: when the output was too large and persisted, stdout holds its
-//   first part, a line saying the middle was left out, and its last lines. The pane shows the
-//   persisted file instead (persistedPath), and stdout as it is when that file cannot be read, so
-//   it loses nothing if the field goes away.
+// Partial: a hook ahead of this one may answer a record that leaves fields out. backgroundOutputPath
+// is @internal to the platform: without it, a background command's output stops updating.
 type BashRecord = Partial<BuiltinToolResults['Bash']>
 
 const NONE = { exitCode: null, stdout: '', stderr: '', note: '', backgroundPath: null } as const
@@ -35,7 +27,7 @@ const NONE = { exitCode: null, stdout: '', stderr: '', note: '', backgroundPath:
 export const persistedPath = (ran: BashRan): string | null => (ran.isError ? null : ran.result?.persistedOutputPath || null)
 
 // Output is whole: the caller keeps its tail.
-export const outcome = (ran: BashRan, persisted: string | null): Outcome => {
+export const outcome = (ran: BashRan, persistedText: string | null): Outcome => {
   if (ran.deny !== undefined) return { ...NONE, status: 'denied', note: ran.deny }
   if (ran.isError) {
     const text = ran.text ?? ''
@@ -54,7 +46,7 @@ export const outcome = (ran: BashRan, persisted: string | null): Outcome => {
   return {
     ...NONE,
     status: r.backgroundTaskId ? 'background' : 'ok',
-    stdout: persisted ?? r.stdout ?? ran.text ?? '',
+    stdout: persistedText ?? r.stdout ?? ran.text ?? '',
     stderr: r.stderr ?? '',
     note: notes.join(' '),
     backgroundPath: r.backgroundOutputPath ?? null,

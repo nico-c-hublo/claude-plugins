@@ -18,6 +18,7 @@ export const EXPLAIN_SYSTEM =
 
 export const lines = (command: string): string[] => pretty(command).split('\n').slice(0, MAX_LINES)
 
+// Numbered from 1: Haiku's line 0 is the whole command's summary.
 export const prompt = (description: string, command: string): string => {
   const all = pretty(command).split('\n')
   const numbered = all.slice(0, MAX_LINES).map((l, i) => `${i + 1}: ${l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l}`)
@@ -25,10 +26,9 @@ export const prompt = (description: string, command: string): string => {
   return `The agent's own description: ${description || '(none)'}\n\nCommand:\n${numbered.join('\n')}${more}`
 }
 
-// Haiku answers "0: …" for the whole command, then "N: text" (or "N." / "N)") per numbered line.
-// A line without a number, or past the command's lines, is dropped.
 export type Explained = { summary: string | null; lines: Record<number, string> }
 
+// Haiku may number a line "N:", "N." or "N)".
 export const parse = (text: string, lineCount: number): Explained => {
   const out: Explained = { summary: null, lines: {} }
   for (const line of text.split('\n')) {

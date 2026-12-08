@@ -24,7 +24,6 @@ const STREAM = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/
 const TEMP = /^(\/(private\/)?tmp\/|\/(private\/)?var\/folders\/|\$\{?TMPDIR\b)/
 const harmless = (path: string): boolean => STREAM.test(path) || (TEMP.test(path) && !/(^|\/)\.\.(\/|$)/.test(path))
 
-// The sizes truncate is given: -s N, -sN, -cs N, --size=N, --size N.
 const sizesOf = (args: string[]): string[] =>
   args.flatMap((a, i) => {
     const m = /^--size=(.*)$/.exec(a) ?? /^-[a-rt-zA-Z]*s(.+)$/.exec(a)
@@ -233,7 +232,6 @@ const G: Record<string, Entry> = {
   sqlite3: { what: 'query SQLite' },
 }
 
-// Runners whose next word is another command of the table.
 G.pnpm!.sub!.nx = G.nx!
 G.pnpm!.sub!.exec = { what: 'run a local binary', sub: { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma! } }
 G.npx!.sub = { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma!, jest: G.jest! }
