@@ -1,4 +1,4 @@
-# bash-lens
+# shell-lens
 
 A live pane beside the transcript that shows every shell command Claude and its subagents run, laid out so you can follow along.
 
@@ -21,7 +21,7 @@ Output arrives when the command ends: Claude Code gives a mod no stream of a run
 
 ## Use
 
-The pane opens when a session starts, docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise. `/bash-lens` opens it again after you close it. `/bash-lens full` opens it over the whole window: each line of code then always has its explanation beside it, and output lines wrap instead of being cut at the edge. `Esc` puts it back beside the transcript.
+The pane opens when a session starts, docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise. `/shell-lens` opens it again after you close it. `/shell-lens full` opens it over the whole window: each line of code then always has its explanation beside it, and output lines wrap instead of being cut at the edge. `Esc` puts it back beside the transcript.
 
 While commands run and the pane is closed (or behind another pane), the status line under the prompt counts them: `◐ 2 running`. In the desktop app, the pane minimized shows the running count and the newest command, with its status and time. `Ctrl+X Tab` moves the keyboard to it; the arrows scroll; `Esc` gives the keyboard back. While it has the keyboard, the open card nearest the top answers `c` (copy the command), `o` (full output, or back to the last lines) and `x` (collapse); its buttons show their keys (`c: Copy command`). In a subagent's view, `b` goes back to the main conversation. Copying says whether it worked.
 
@@ -31,7 +31,7 @@ Set them with `/plugin`, on the plugin's page.
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| Open the pane at start | on | Off: open it with `/bash-lens` when you want it. |
+| Open the pane at start | on | Off: open it with `/shell-lens` when you want it. |
 | Model explanation | `complex` | `complex`: Haiku explains commands of three or more steps, or with a nested script. `always`: every command. `off`: the built-in breakdown only, no model calls. |
 | Output lines | `15` | How many of the last output lines each command shows before you press **Full output**. |
 
@@ -40,14 +40,14 @@ The Haiku explanation sends the command text and its description to the model yo
 ## Install
 
 ```
-/plugin install bash-lens --marketplace nico-c-hublo/claude-plugins
+/plugin install shell-lens --marketplace nico-c-hublo/claude-plugins
 ```
 
 ## Develop
 
 ```
-claude plugin validate plugins/bash-lens
-claude plugin test plugins/bash-lens
+claude plugin validate plugins/shell-lens
+claude plugin test plugins/shell-lens
 ```
 
 `hooks/shell.ts` reads the shell, `hooks/glossary.ts` holds the command and flag explanations (add the tools you use there), `hooks/screen.ts` is the terminal emulator, and `hooks/register.tsx` holds the hooks and the pane.

@@ -1,4 +1,4 @@
-// What bash-lens keeps for the session in $.state.
+// What shell-lens keeps for the session in $.state.
 
 export type CallStatus = 'running' | 'ok' | 'error' | 'denied' | 'background'
 
@@ -27,7 +27,7 @@ export type BashCall = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'bash-lens': {
+    'shell-lens': {
       calls: Shaped<BashCall[]>
       // Calls whose open/closed state the person flipped from the default.
       toggled: string[]

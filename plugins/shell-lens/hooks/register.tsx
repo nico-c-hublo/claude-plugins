@@ -7,7 +7,7 @@ import { linkPaths } from './paths'
 import { render, type Line } from './screen'
 import { annotate, breakLine, countSteps, danger, details, explainScript, pretty, type Joiner, type Row, type Step } from './shell'
 
-const PANE = 'bash-lens'
+const PANE = 'shell-lens'
 const TITLE = 'Bash'
 const KEEP_CALLS = 100
 const KEEP_OUTPUT = 64_000
@@ -20,17 +20,17 @@ const SAVED_OUTPUT = 2_000
 const SAVED_SIZE = 90_000
 
 // Change the tag when BashCall's fields change: a reload then starts from an empty list.
-const calls = atom({ plugin: 'bash-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
-const toggled = atom({ plugin: 'bash-lens', key: 'toggled' } as const, [])
-const full = atom({ plugin: 'bash-lens', key: 'full' } as const, [])
-const agents = atom({ plugin: 'bash-lens', key: 'agents' } as const, {})
-const tick = atom({ plugin: 'bash-lens', key: 'tick' } as const, 0)
-const summaries = atom({ plugin: 'bash-lens', key: 'summaries' } as const, '')
-const saved = atom({ plugin: 'bash-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
-const paneShown = atom({ plugin: 'bash-lens', key: 'paneShown' } as const, true)
+const calls = atom({ plugin: 'shell-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
+const toggled = atom({ plugin: 'shell-lens', key: 'toggled' } as const, [])
+const full = atom({ plugin: 'shell-lens', key: 'full' } as const, [])
+const agents = atom({ plugin: 'shell-lens', key: 'agents' } as const, {})
+const tick = atom({ plugin: 'shell-lens', key: 'tick' } as const, 0)
+const summaries = atom({ plugin: 'shell-lens', key: 'summaries' } as const, '')
+const saved = atom({ plugin: 'shell-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
+const paneShown = atom({ plugin: 'shell-lens', key: 'paneShown' } as const, true)
 
 // A call's card in the pane and its row in the transcript light together under the pointer.
-const scope = (id: string) => `bash-lens:${id}`.slice(0, 64)
+const scope = (id: string) => `shell-lens:${id}`.slice(0, 64)
 
 const tail = (text: string, max = KEEP_OUTPUT) => (text.length > max ? text.slice(text.length - max) : text)
 
@@ -135,7 +135,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
     await $.command.register({
-      name: 'bash-lens',
+      name: 'shell-lens',
       description: 'Show the shell commands of this session in a pane; full: over the whole window',
       argumentHint: '[full]',
     })
@@ -169,14 +169,14 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('command.run', { command: 'bash-lens' }, async ($, e) => {
+  on('command.run', { command: 'shell-lens' }, async ($, e) => {
     const isFull = e.args.trim() === 'full'
     await $.ui.open({ id: PANE, title: TITLE, ...(isFull ? { placement: 'full' as const } : {}) })
     const keys = 'c copies the open command, o shows its full output, x collapses it, b goes back to the main conversation from a subagent view.'
     return {
       text: isFull
         ? `Bash pane opened over the whole window: the arrows scroll it, ${keys} Esc puts it back beside the transcript.`
-        : `Bash pane opened. Ctrl+X Tab moves the focus to it: the arrows scroll it, ${keys} /bash-lens full opens it over the whole window.`,
+        : `Bash pane opened. Ctrl+X Tab moves the focus to it: the arrows scroll it, ${keys} /shell-lens full opens it over the whole window.`,
     }
   })
 

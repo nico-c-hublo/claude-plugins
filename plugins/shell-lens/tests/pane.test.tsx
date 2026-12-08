@@ -4,9 +4,9 @@ import type { On } from 'claude-code'
 // The pane, against an engine that runs each Bash call by answering a canned result.
 
 const PANE = {
-  plugin: 'bash-lens',
+  plugin: 'shell-lens',
   component: 'Pane',
-  requestId: 'bash-lens',
+  requestId: 'shell-lens',
   props: {
     title: 'Bash',
     isFocused: false,
@@ -23,7 +23,7 @@ const setUp = (on: On, result: (command: string) => object, reply?: string) => {
   const asked: string[] = []
   const ids: string[] = []
   const placements: (string | undefined)[] = []
-  on('command.register', () => ({ value: { command: 'bash-lens' } }))
+  on('command.register', () => ({ value: { command: 'shell-lens' } }))
   on('ui.open', (_, e) => {
     placements.push((e as { placement?: string }).placement)
     return { value: { isPlaced: true } }
@@ -273,7 +273,7 @@ test('with the explanation off, the model is not asked', { options: { explain: '
 test('a wide pane wraps a long line of code in its column rather than cutting it', async ($, on) => {
   setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const long = `cd /Users/someone/projects/${'a-long-folder-name/'.repeat(5)}plugins/bash-lens && ls`
+  const long = `cd /Users/someone/projects/${'a-long-folder-name/'.repeat(5)}plugins/shell-lens && ls`
   await $.tool.call({ tool: 'Bash', command: long, description: 'List the plugin' })
 
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120 }, surface: 'terminal' })
@@ -293,7 +293,7 @@ const SURFACES = ['terminal', 'desktop'] as const
 
 // The ToolUse row the engine draws for a Bash call, as the transcript asks for it.
 const toolRow = (id: string, command: string, tool = 'Bash') => ({
-  plugin: 'bash-lens',
+  plugin: 'shell-lens',
   component: 'ToolUse',
   requestId: id,
   props: { tool_use_id: id, tool, input: { command }, isRunning: false, isErrored: false, isInterrupted: false },
@@ -319,11 +319,11 @@ for (const surface of SURFACES) {
     expect(await row.find({ type: 'Text', text: /^▲ DELETE$/ })).toBeTruthy()
     expect(await row.find({ type: 'Text', text: /^✦ count the TODOs under src$/ })).toBeTruthy()
     // The row and the call's card in the pane share one hover group.
-    expect((await row.drawn()) as Drawn).toMatchObject({ hover: { scope: `bash-lens:${id}` } })
+    expect((await row.drawn()) as Drawn).toMatchObject({ hover: { scope: `shell-lens:${id}` } })
     await row.unmount()
 
     const pane = await $.ui.mount({ ...PANE, surface })
-    expect(scopes(await pane.drawn())).toEqual([`bash-lens:${id}`])
+    expect(scopes(await pane.drawn())).toEqual([`shell-lens:${id}`])
     await pane.unmount()
   })
 
@@ -372,7 +372,7 @@ for (const surface of SURFACES) {
 // A folded run of calls, as the transcript asks for it; the test's own hook beneath the mod reads
 // whether the mod unfolded it.
 const group = (calls: { id?: string; tool: string; command: string }[], isExpanded = false) => ({
-  plugin: 'bash-lens',
+  plugin: 'shell-lens',
   component: 'ToolGroup',
   requestId: 'g1',
   props: {
@@ -513,13 +513,13 @@ for (const surface of SURFACES) {
 
 // Over the whole window, and minimized on the desktop app.
 
-test('/bash-lens full asks for the whole window; /bash-lens alone does not', async ($, on) => {
+test('/shell-lens full asks for the whole window; /shell-lens alone does not', async ($, on) => {
   const { placements } = setUp(on, ok)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   placements.length = 0
   const presentation = { isFullscreen: true, columns: 160 }
-  const opened = await $.command.run({ command: 'bash-lens', args: 'full', origin: { kind: 'composer' }, presentation } as never)
-  await $.command.run({ command: 'bash-lens', args: '', origin: { kind: 'composer' }, presentation } as never)
+  const opened = await $.command.run({ command: 'shell-lens', args: 'full', origin: { kind: 'composer' }, presentation } as never)
+  await $.command.run({ command: 'shell-lens', args: '', origin: { kind: 'composer' }, presentation } as never)
   expect(placements).toEqual(['full', undefined])
   expect((opened as { text?: string }).text).toMatch(/Esc puts it back/)
 })
@@ -574,7 +574,7 @@ test('minimized on the desktop app, the pane shows the running count and the new
 })
 
 // The status line under the prompt, as the terminal asks for it.
-const STATUS = { plugin: 'bash-lens', component: 'StatusLine', requestId: 'status', props: { text: 'main · 42%', isManaged: false, isWorking: true, maxRows: 5, columns: 100 } } as const
+const STATUS = { plugin: 'shell-lens', component: 'StatusLine', requestId: 'status', props: { text: 'main · 42%', isManaged: false, isWorking: true, maxRows: 5, columns: 100 } } as const
 
 for (const [shown, expected] of [
   [false, 'main · 42%\n◐ 1 running'],
@@ -583,7 +583,7 @@ for (const [shown, expected] of [
   test(`with a command running and the pane ${shown ? 'shown' : 'closed'}, the status line ${shown ? 'is left alone' : 'counts it'}`, async ($, on) => {
     let finish = () => {}
     const { clock } = setUp(on, () => new Promise(resolve => (finish = () => resolve(ok()))))
-    on('ui.panes', () => ({ value: (shown ? [{ id: 'bash-lens', title: 'Bash', isShown: true, isFocused: false, isPlaced: true }] : []) as never }))
+    on('ui.panes', () => ({ value: (shown ? [{ id: 'shell-lens', title: 'Bash', isShown: true, isFocused: false, isPlaced: true }] : []) as never }))
     const texts: (string | null)[] = []
     on('ui.render', { component: 'StatusLine' }, (_, e, next) => {
       texts.push((e.props as { text: string | null }).text)
@@ -624,7 +624,7 @@ const restored = (on: On) => {
   const values: Record<string, unknown> = {}
   on('state.get', (_, e, next) => {
     const { plugin, key } = e as { plugin: string; key: string }
-    return plugin === 'bash-lens' && key in values ? { value: { value: values[key], version: 1 } as never } : next(e)
+    return plugin === 'shell-lens' && key in values ? { value: { value: values[key], version: 1 } as never } : next(e)
   })
   return values
 }
@@ -635,7 +635,7 @@ test('the history is kept with the conversation, and comes back on a resume', as
   const writes: { value: unknown; lasts?: string }[] = []
   on('state.set', (_, e, next) => {
     const w = e as { plugin: string; key: string; value: unknown; lasts?: string }
-    if (w.plugin === 'bash-lens' && w.key === 'saved') writes.push({ value: w.value, lasts: w.lasts })
+    if (w.plugin === 'shell-lens' && w.key === 'saved') writes.push({ value: w.value, lasts: w.lasts })
     return next(e)
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
