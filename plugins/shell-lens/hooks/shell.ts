@@ -3,7 +3,7 @@
 // ($(...), backticks, ( ... ), bash -c '...', xargs CMD, find -exec CMD ;).
 // It never runs anything and never fails: what it cannot read stays one opaque word.
 
-import { REDIRECT, basename, describeParts, describeRedirect } from './glossary'
+import { REDIRECT, basename, describeParts, describeRedirect, redirectDanger, worstDanger, type Danger, type Parts } from './glossary'
 
 // How a command is joined to the one before it.
 export type Joiner = 'first' | 'and' | 'or' | 'then' | 'pipe' | 'background'
@@ -21,6 +21,9 @@ export type Step = {
   explain: string
   // Redirections and other notes, each already explained.
   notes: string[]
+  // What it destroys, from the glossary entry or flag it matched; null when it is safe. Its nested
+  // commands carry their own.
+  danger: Danger | null
   // Commands found inside it, explained one level deeper.
   nested: Step[]
 }
@@ -272,6 +275,7 @@ export const explainScript = (src: string, depth = 0): Step[] => {
           flags: [],
           explain: `repeat the commands below once for each item, as $${name}`,
           notes: [],
+          danger: null,
           nested: subs.flatMap(s => explainScript(s, depth + 1)),
         })
         joiner = 'then'
@@ -310,6 +314,7 @@ export const explainScript = (src: string, depth = 0): Step[] => {
         flags: [],
         explain: what,
         notes: [],
+        danger: null,
         nested: explainScript(text, depth + 1),
       })
       joiner = 'then'
@@ -357,21 +362,21 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
   while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]!.raw)) assigns.push(words[k++]!.raw.split('=')[0]!)
   for (const w of words) for (const s of w.subs) nested.push(...explainScript(s, depth + 1).map(markSub))
 
-  let what: string
-  let flags: string[] = []
+  // What the command does, its flags and its danger, replaced together where a wrapper hands the
+  // real command to a nested step.
+  let parts: Parts
   const values = words.slice(k).map(w => w.value)
   if (values.length === 0) {
-    what = assigns.length > 0 ? `set ${assigns.map(a => `$${a}`).join(', ')}` : 'redirect only'
+    parts = { what: assigns.length > 0 ? `set ${assigns.map(a => `$${a}`).join(', ')}` : 'redirect only', flags: [], danger: null }
   } else {
-    ;({ what, flags } = describeParts(values))
+    parts = describeParts(values)
     const name = basename(values[0]!)
     const wrap = WRAPPERS[name]
     if (wrap) {
       const at = wrap.skip(values.slice(1))
       if (at >= 0) {
         const inner = values.slice(1 + at)
-        what = `run the command below ${wrap.explain}`
-        flags = []
+        parts = { what: `run the command below ${wrap.explain}`, flags: [], danger: null }
         nested.unshift(...explainScript(quoteAll(inner), depth + 1))
       }
     } else if (SHELLS.has(name)) {
@@ -379,14 +384,13 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
       const lc = values.findIndex(v => /^-[a-z]*c[a-z]*$/.test(v) && v !== '-c')
       const at = c >= 0 ? c : lc
       if (at >= 0 && values[at + 1] !== undefined) {
-        what = `run a ${name} script given inline`
-        flags = []
+        parts = { what: `run a ${name} script given inline`, flags: [], danger: null }
         nested.unshift(...explainScript(values[at + 1]!, depth + 1))
       }
     } else if (name === 'xargs') {
       const at = xargsCommandAt(values)
       if (at > 0) {
-        what = `${what}: run the command below once per input line/batch, with the input as its arguments`
+        parts = { ...parts, what: `${parts.what}: run the command below once per input line/batch, with the input as its arguments` }
         nested.unshift(...explainScript(quoteAll(values.slice(at)), depth + 1))
       }
     } else if (name === 'find') {
@@ -405,8 +409,9 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
   }
   if (assigns.length > 0 && values.length > 0) notes.unshift(`with ${assigns.map(a => `$${a}`).join(', ')} set for this command`)
 
-  what = [...pre, what].join(' ')
-  return { depth, joiner, text, what, flags, explain: explainOf(what, flags), notes, nested }
+  const what = [...pre, parts.what].join(' ')
+  const stepDanger = simple.redirects.map(redirectDanger).reduce(worstDanger, parts.danger)
+  return { depth, joiner, text, what, flags: parts.flags, explain: explainOf(what, parts.flags), notes, danger: stepDanger, nested }
 }
 
 const markSub = (s: Step): Step =>
@@ -536,13 +541,11 @@ export const pretty = (src: string): string => {
 // How tangled a command is: the number of commands in it, nested ones included.
 export const countSteps = (steps: Step[]): number => steps.reduce((n, s) => n + 1 + countSteps(s.nested), 0)
 
-// The first word in capitals the glossary gave a step, nested ones included: what a folded row
-// flags as destructive. Null when the command deletes, forces, rewrites, discards or merges nothing.
-const DANGER = /\b(DELETE|FORCE|REWRITE|DISCARD|MERGE)\b/
-
-export const danger = (steps: Step[]): string | null => {
+// The danger of the first destructive step, nested ones included, as the word a folded row
+// flags (DELETE). Null when the command deletes, forces, rewrites, discards or merges nothing.
+export const danger = (steps: Step[]): Uppercase<Danger> | null => {
   for (const s of steps) {
-    const found = DANGER.exec(s.explain)?.[1] ?? danger(s.nested)
+    const found = (s.danger?.toUpperCase() as Uppercase<Danger> | undefined) ?? danger(s.nested)
     if (found) return found
   }
   return null

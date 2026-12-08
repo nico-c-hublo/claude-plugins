@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { annotate, breakLine, countSteps, danger, details, explainScript, pretty } from '../hooks/shell'
 import { plain, render } from '../hooks/screen'
 import { MAX_LINES, parse, prompt } from '../hooks/explain'
+import { worstDanger } from '../hooks/glossary'
 
 // The breakdown: commands split where the shell splits them, joined as the shell joins them.
 
@@ -33,7 +34,7 @@ test('nested scripts are explained one level deeper', async () => {
   const [step] = explainScript(`bash -c 'cd /tmp && rm -rf build'`)
   expect(step!.explain).toBe('run a bash script given inline')
   expect(step!.nested.map(s => s.text)).toEqual(['cd /tmp', 'rm -rf build'])
-  expect(step!.nested[1]!.explain).toContain('DELETE files')
+  expect(step!.nested[1]!.explain).toContain('delete files')
 
   const [sub] = explainScript('echo "branch: $(git rev-parse --abbrev-ref HEAD)"')
   expect(sub!.nested[0]!.text).toBe('git rev-parse --abbrev-ref HEAD')
@@ -93,12 +94,95 @@ test('256 and true colours, bold and links', async () => {
   expect(line![2]!.fg).toBe('#0080ff')
 })
 
-test('danger names the first destructive word, nested steps included', async () => {
+test('danger names the first destructive step, nested steps included', async () => {
   expect(danger(explainScript('rm -rf dist'))).toBe('DELETE')
   expect(danger(explainScript('git push --force origin main'))).toBe('FORCE')
   expect(danger(explainScript('find . -name "*.tmp" -exec rm {} \;'))).toBe('DELETE')
   expect(danger(explainScript('git reset --hard HEAD~1'))).toBe('DISCARD')
+  expect(danger(explainScript('git checkout -- src/app.ts'))).toBe('DISCARD')
+  expect(danger(explainScript('git checkout .'))).toBe('DISCARD')
+  expect(danger(explainScript('git restore src/app.ts'))).toBe('DISCARD')
+  expect(danger(explainScript('git restore --staged --worktree src/app.ts'))).toBe('DISCARD')
+  expect(danger(explainScript('git stash drop'))).toBe('DELETE')
+  expect(danger(explainScript('git stash clear'))).toBe('DELETE')
+  expect(danger(explainScript('git rebase -i HEAD~3'))).toBe('REWRITE')
+  expect(danger(explainScript('git clean -fd'))).toBe('DELETE')
+  expect(danger(explainScript('truncate -s 0 app.log'))).toBe('DISCARD')
+  expect(danger(explainScript('truncate --size=0 app.log'))).toBe('DISCARD')
+  expect(danger(explainScript('dd if=/dev/zero of=disk.img bs=1M count=1'))).toBe('REWRITE')
+  expect(danger(explainScript('echo hi > notes.txt'))).toBe('REWRITE')
+  expect(danger(explainScript('echo hi > /tmpfiles/notes.txt'))).toBe('REWRITE')
+  expect(danger(explainScript('sudo sort data > "out file.txt"'))).toBe('REWRITE')
+  // Review of #49: forms the first rules missed.
+  expect(danger(explainScript('cat ubuntu.iso > /dev/disk4'))).toBe('REWRITE')
+  expect(danger(explainScript('dd if=ubuntu.iso of=/dev/sda bs=4M'))).toBe('REWRITE')
+  expect(danger(explainScript('make >& build.log'))).toBe('REWRITE')
+  expect(danger(explainScript('echo x > /tmp/../Users/me/.zshrc'))).toBe('REWRITE')
+  expect(danger(explainScript('git checkout -f main'))).toBe('DISCARD')
+  expect(danger(explainScript('git checkout --force main'))).toBe('DISCARD')
+  expect(danger(explainScript('git checkout -p'))).toBe('DISCARD')
+  expect(danger(explainScript('git checkout HEAD~1 -- src/'))).toBe('DISCARD')
+  expect(danger(explainScript('truncate -s 0K app.log'))).toBe('DISCARD')
+  expect(danger(explainScript('truncate -s -1G app.log'))).toBe('DISCARD')
+  expect(danger(explainScript("truncate -s '<1M' app.log"))).toBe('DISCARD')
+  expect(danger(explainScript('truncate -s /2 app.log'))).toBe('DISCARD')
+  expect(danger(explainScript('truncate -cs0 app.log'))).toBe('DISCARD')
+  expect(danger(explainScript('git rebase --continue'))).toBe('REWRITE')
+  expect(danger(explainScript('cat new.cfg | tee ~/.config/app.cfg'))).toBe('REWRITE')
   expect(danger(explainScript('ls -la && git status'))).toBeNull()
+})
+
+test('the safe forms of those commands raise no danger', async () => {
+  expect(danger(explainScript('git checkout main'))).toBeNull()
+  expect(danger(explainScript('git checkout -b feature'))).toBeNull()
+  expect(danger(explainScript('git restore --staged src/app.ts'))).toBeNull()
+  expect(danger(explainScript('git stash list'))).toBeNull()
+  expect(danger(explainScript('git stash pop'))).toBeNull()
+  expect(danger(explainScript('git clean -n'))).toBeNull()
+  expect(danger(explainScript('git clean -nd'))).toBeNull()
+  expect(danger(explainScript('truncate -s 10M disk.img'))).toBeNull()
+  expect(danger(explainScript('dd if=disk.img of=/dev/null bs=1M'))).toBeNull()
+  expect(danger(explainScript('echo hi >> notes.txt'))).toBeNull()
+  expect(danger(explainScript('make > /dev/null 2>&1'))).toBeNull()
+  expect(danger(explainScript('make 2>/dev/stderr'))).toBeNull()
+  expect(danger(explainScript('pnpm test > /tmp/test.log 2>&1'))).toBeNull()
+  expect(danger(explainScript('pnpm test > /private/tmp/test.log'))).toBeNull()
+  expect(danger(explainScript('pnpm test > "$TMPDIR/test.log"'))).toBeNull()
+  expect(danger(explainScript('pnpm test > ${TMPDIR:-/tmp}/test.log'))).toBeNull()
+  expect(danger(explainScript('pnpm test > /var/folders/xy/T/test.log'))).toBeNull()
+  expect(danger(explainScript('cat <<EOF\nhi\nEOF'))).toBeNull()
+  // Review of #49: the safe neighbours of the forms it added.
+  expect(danger(explainScript('dd if=disk.img of=/dev/stdout'))).toBeNull()
+  expect(danger(explainScript('make >/dev/tty 2>&1'))).toBeNull()
+  expect(danger(explainScript('make 3>&-'))).toBeNull()
+  expect(danger(explainScript('git checkout main --'))).toBeNull()
+  expect(danger(explainScript('truncate -s +1G disk.img'))).toBeNull()
+  expect(danger(explainScript('git rebase --abort'))).toBeNull()
+  expect(danger(explainScript('git rebase --quit'))).toBeNull()
+  expect(danger(explainScript('pnpm test | tee -a run.log'))).toBeNull()
+  expect(danger(explainScript('pnpm test | tee /tmp/run.log'))).toBeNull()
+  expect(danger(explainScript('pnpm test | tee'))).toBeNull()
+})
+
+test('danger comes from the glossary entry, never from the words of the command', async () => {
+  // A program name in capitals is not a warning.
+  expect(danger(explainScript('./scripts/FORCE-sync.sh'))).toBeNull()
+  // -D deletes, by force: the kind of loss wins, whatever the order of the words.
+  expect(danger(explainScript('git branch -D old'))).toBe('DELETE')
+  // The safe form of a forced push is written "force" and stays safe.
+  expect(danger(explainScript('git push --force-with-lease'))).toBeNull()
+  // The step carries the kind; its explanation is in plain case.
+  const [step] = explainScript('git reset --hard HEAD~1')
+  expect(step!.danger).toBe('discard')
+  expect(step!.explain).toContain('--hard: discard all changes')
+})
+
+test('when a step has several dangers, a fixed order picks one', async () => {
+  expect(worstDanger('force', 'delete')).toBe('delete')
+  expect(worstDanger('delete', 'force')).toBe('delete')
+  expect(worstDanger('merge', 'rewrite')).toBe('rewrite')
+  expect(worstDanger(null, 'merge')).toBe('merge')
+  expect(worstDanger(null, null)).toBeNull()
 })
 
 // Each line of the laid-out command beside the step it runs.

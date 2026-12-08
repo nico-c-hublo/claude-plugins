@@ -1,7 +1,48 @@
 // Plain-word explanations of the commands and flags agents run most. A command it does not know
 // is named, not guessed at; the model explanation (when on) covers the rest.
 
-type Entry = { what: string; flags?: Record<string, string>; sub?: Record<string, Entry> }
+// What a destructive command or flag does, for the ▲ warning, gravest first. A command or flag is
+// destructive because its entry says so, never because of how its text is written.
+const DANGERS = ['delete', 'discard', 'rewrite', 'force', 'merge'] as const
+export type Danger = (typeof DANGERS)[number]
+
+// The graver of two dangers, by the order above: what one step shows when its command,
+// sub-commands and flags have several. (Across steps, the first destructive step wins.)
+export const worstDanger = (a: Danger | null, b: Danger | null): Danger | null =>
+  a === null ? b : b === null ? a : DANGERS.indexOf(a) <= DANGERS.indexOf(b) ? a : b
+
+// A flag's explanation, or its explanation and danger when it is destructive.
+type Flag = string | { what: string; danger: Danger }
+// An entry's danger is a kind, or a rule that reads the words after the (sub-)command when only
+// some uses destroy something (git restore without --staged, dd with of=).
+type Entry = { what: string; danger?: Danger | ((args: string[]) => Danger | null); flags?: Record<string, Flag>; sub?: Record<string, Entry> }
+
+// Whether the words hold a flag, short ones bundled included (-n in -nd).
+const has = (args: string[], ...flags: string[]): boolean =>
+  args.some(a => flags.includes(a.split('=')[0]!) || flags.some(f => /^-[A-Za-z]$/.test(f) && /^-[A-Za-z]{2,}$/.test(a) && a.includes(f[1]!)))
+
+// Where writing over a file loses nothing worth a warning: a stream (/dev/null, /dev/stderr; not a
+// disk such as /dev/sda), or a temp folder agents write scratch output to, unless .. climbs out.
+const STREAM = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/
+const TEMP = /^(\/(private\/)?tmp\/|\/(private\/)?var\/folders\/|\$\{?TMPDIR\b)/
+const harmless = (path: string): boolean => STREAM.test(path) || (TEMP.test(path) && !/(^|\/)\.\.(\/|$)/.test(path))
+
+// The sizes truncate is given: -s N, -sN, -cs N, --size=N, --size N.
+const sizesOf = (args: string[]): string[] =>
+  args.flatMap((a, i) => {
+    const m = /^--size=(.*)$/.exec(a) ?? /^-[a-rt-zA-Z]*s(.+)$/.exec(a)
+    if (m) return [m[1]!]
+    return (a === '--size' || /^-[a-rt-zA-Z]*s$/.test(a)) && args[i + 1] !== undefined ? [args[i + 1]!] : []
+  })
+
+// What a simple command does, from the glossary: the line beside its code.
+export type Parts = { what: string; flags: string[]; danger: Danger | null }
+
+// An entry's danger, its rule applied to the words that follow it.
+const entryDanger = (e: Entry, args: string[]): Danger | null => (typeof e.danger === 'function' ? e.danger(args) : (e.danger ?? null))
+
+const flagWhat = (f: Flag): string => (typeof f === 'string' ? f : f.what)
+const flagDanger = (f: Flag): Danger | null => (typeof f === 'string' ? null : f.danger)
 
 const G: Record<string, Entry> = {
   ls: { what: 'list files', flags: { '-l': 'details', '-a': 'hidden files too', '-h': 'readable sizes', '-t': 'newest first', '-R': 'recursive', '-1': 'one per line', '-d': 'the folder itself' } },
@@ -17,7 +58,7 @@ const G: Record<string, Entry> = {
   rg: { what: 'search files for a pattern (ripgrep)', flags: { '-n': 'line numbers', '-i': 'ignore case', '-l': 'list files only', '-g': 'glob filter', '-t': 'file type', '-F': 'fixed string', '-w': 'whole words', '-A': 'lines after', '-B': 'lines before', '-C': 'lines around', '--hidden': 'hidden files too', '-u': 'unrestricted' } },
   sed: { what: 'edit text by rules', flags: { '-n': 'print only what is asked', '-i': 'edit the file in place', '-E': 'extended regex', '-e': 'script' } },
   awk: { what: 'process text by columns', flags: { '-F': 'field separator', '-v': 'set a variable' } },
-  find: { what: 'find files', flags: { '-name': 'by name', '-iname': 'by name, any case', '-type': 'by type (f file, d folder)', '-path': 'by path', '-maxdepth': 'depth limit', '-mindepth': 'minimum depth', '-mtime': 'by age in days', '-mmin': 'by age in minutes', '-newer': 'newer than', '-size': 'by size', '-exec': 'run a command on each', '-delete': 'DELETE matches', '-print0': 'NUL-separated output', '-prune': 'skip that branch', '-not': 'not', '-o': 'or', '-empty': 'empty ones' } },
+  find: { what: 'find files', flags: { '-name': 'by name', '-iname': 'by name, any case', '-type': 'by type (f file, d folder)', '-path': 'by path', '-maxdepth': 'depth limit', '-mindepth': 'minimum depth', '-mtime': 'by age in days', '-mmin': 'by age in minutes', '-newer': 'newer than', '-size': 'by size', '-exec': 'run a command on each', '-delete': { what: 'delete matches', danger: 'delete' }, '-print0': 'NUL-separated output', '-prune': 'skip that branch', '-not': 'not', '-o': 'or', '-empty': 'empty ones' } },
   fd: { what: 'find files', flags: { '-e': 'by extension', '-t': 'by type', '-H': 'hidden too', '-x': 'run a command on each' } },
   xargs: { what: 'build commands from input', flags: { '-I': 'placeholder for each item', '-n': 'items per command', '-0': 'NUL-separated input', '-P': 'in parallel', '-r': 'skip when input is empty', '-L': 'lines per command' } },
   sort: { what: 'sort lines', flags: { '-n': 'numerically', '-r': 'reversed', '-u': 'unique', '-k': 'by column', '-t': 'column separator', '-h': 'human sizes', '-V': 'version order' } },
@@ -25,7 +66,19 @@ const G: Record<string, Entry> = {
   wc: { what: 'count', flags: { '-l': 'lines', '-w': 'words', '-c': 'bytes', '-m': 'characters' } },
   cut: { what: 'cut columns out of lines', flags: { '-d': 'separator', '-f': 'fields', '-c': 'characters' } },
   tr: { what: 'translate characters', flags: { '-d': 'delete them', '-s': 'squeeze repeats' } },
-  tee: { what: 'copy input to a file and to output', flags: { '-a': 'append' } },
+  tee: {
+    what: 'copy input to a file and to output',
+    // Without -a, tee writes over its files, as > does.
+    danger: args => (!has(args, '-a', '--append') && args.some(a => !a.startsWith('-') && !harmless(a)) ? 'rewrite' : null),
+    flags: { '-a': 'append', '--append': 'append' },
+  },
+  truncate: {
+    what: 'set the size of files',
+    // To zero (0, 0K, 0MiB) or smaller (-1G, <1M, /2): content is cut.
+    danger: args => (sizesOf(args).some(v => /^(0+([KMGTPEZY](i?B)?|B)?|[-<\/].*)$/i.test(v)) ? 'discard' : null),
+    flags: { '-s': 'to this size', '--size': 'to this size', '-c': 'only existing files' },
+  },
+  dd: { what: 'copy raw bytes', danger: args => (args.some(a => a.startsWith('of=') && !harmless(a.slice(3))) ? 'rewrite' : null) },
   jq: { what: 'query JSON', flags: { '-r': 'raw strings', '-c': 'compact', '-e': 'fail on null', '-s': 'read all into an array', '-n': 'no input', '--arg': 'set a variable' } },
   yq: { what: 'query YAML' },
   column: { what: 'align into columns', flags: { '-t': 'as a table', '-s': 'separator' } },
@@ -37,7 +90,7 @@ const G: Record<string, Entry> = {
   echo: { what: 'print text', flags: { '-n': 'no newline', '-e': 'interpret escapes' } },
   printf: { what: 'print formatted text' },
   mkdir: { what: 'create folders', flags: { '-p': 'with parents, no error if present' } },
-  rm: { what: 'DELETE files', flags: { '-r': 'folders too, recursively', '-f': 'force, no prompt', '-i': 'ask first' } },
+  rm: { what: 'delete files', danger: 'delete', flags: { '-r': 'folders too, recursively', '-f': 'force, no prompt', '-i': 'ask first' } },
   rmdir: { what: 'delete empty folders' },
   cp: { what: 'copy files', flags: { '-r': 'folders too', '-R': 'folders too', '-p': 'keep attributes', '-a': 'archive: keep everything', '-n': 'never overwrite' } },
   mv: { what: 'move or rename', flags: { '-f': 'overwrite', '-n': 'never overwrite', '-i': 'ask first' } },
@@ -76,7 +129,7 @@ const G: Record<string, Entry> = {
   wget: { what: 'download', flags: { '-q': 'quiet', '-O': 'save to' } },
   ssh: { what: 'run on a remote machine' },
   scp: { what: 'copy to or from a remote machine' },
-  rsync: { what: 'sync files', flags: { '-a': 'archive mode', '-v': 'verbose', '-z': 'compress', '--delete': 'DELETE extra files at the target', '-n': 'dry run' } },
+  rsync: { what: 'sync files', flags: { '-a': 'archive mode', '-v': 'verbose', '-z': 'compress', '--delete': { what: 'delete extra files at the target', danger: 'delete' }, '-n': 'dry run' } },
   make: { what: 'run a Makefile target' },
   node: { what: 'run JavaScript', flags: { '-e': 'inline script', '-p': 'print the result', '--test': 'run tests' } },
   deno: { what: 'run JavaScript/TypeScript (Deno)' },
@@ -98,12 +151,12 @@ const G: Record<string, Entry> = {
   kubectl: {
     what: 'Kubernetes',
     flags: { '-n': 'namespace', '-o': 'output format', '-l': 'label selector', '-A': 'all namespaces', '--context': 'cluster' },
-    sub: { get: { what: 'list resources' }, describe: { what: 'describe a resource' }, logs: { what: 'show pod logs', flags: { '-f': 'follow' } }, apply: { what: 'apply manifests' }, delete: { what: 'DELETE resources' }, exec: { what: 'run inside a pod' }, rollout: { what: 'manage a rollout' } },
+    sub: { get: { what: 'list resources' }, describe: { what: 'describe a resource' }, logs: { what: 'show pod logs', flags: { '-f': 'follow' } }, apply: { what: 'apply manifests' }, delete: { what: 'delete resources', danger: 'delete' }, exec: { what: 'run inside a pod' }, rollout: { what: 'manage a rollout' } },
   },
   gh: {
     what: 'GitHub CLI',
     sub: {
-      pr: { what: 'pull requests', sub: { view: { what: 'show a PR' }, create: { what: 'open a PR' }, list: { what: 'list PRs' }, checks: { what: 'show CI checks' }, diff: { what: 'show the PR diff' }, merge: { what: 'MERGE a PR' }, comment: { what: 'comment on a PR' }, checkout: { what: 'check the PR out' }, edit: { what: 'edit a PR' } } },
+      pr: { what: 'pull requests', sub: { view: { what: 'show a PR' }, create: { what: 'open a PR' }, list: { what: 'list PRs' }, checks: { what: 'show CI checks' }, diff: { what: 'show the PR diff' }, merge: { what: 'merge a PR', danger: 'merge' }, comment: { what: 'comment on a PR' }, checkout: { what: 'check the PR out' }, edit: { what: 'edit a PR' } } },
       run: { what: 'workflow runs', sub: { list: { what: 'list runs' }, view: { what: 'show a run' }, watch: { what: 'follow a run' }, rerun: { what: 're-run a run' } } },
       api: { what: 'call the GitHub API', flags: { '--jq': 'filter the JSON', '-X': 'method', '-f': 'field', '--paginate': 'all pages' } },
       issue: { what: 'issues' },
@@ -120,18 +173,36 @@ const G: Record<string, Entry> = {
       diff: { what: 'show changes', flags: { '--stat': 'per-file summary', '--name-only': 'file names only', '--name-status': 'names and kind of change', '--cached': 'staged changes', '--staged': 'staged changes', '-U': 'context lines', '--word-diff': 'word by word', '--quiet': 'only the exit status' } },
       show: { what: 'show a commit or file at a commit', flags: { '--stat': 'per-file summary', '--name-only': 'file names only' } },
       add: { what: 'stage changes', flags: { '-A': 'everything', '-p': 'pick hunks', '-u': 'tracked files' } },
-      commit: { what: 'record a commit', flags: { '-m': 'message', '-a': 'all tracked changes', '--amend': 'REWRITE the last commit', '--fixup': 'fixup for a commit', '--no-verify': 'skip hooks', '-F': 'message from file' } },
-      push: { what: 'publish commits', flags: { '-u': 'set upstream', '--force': 'FORCE, overwriting remote', '-f': 'FORCE, overwriting remote', '--force-with-lease': 'force, if nobody else pushed' } },
+      commit: { what: 'record a commit', flags: { '-m': 'message', '-a': 'all tracked changes', '--amend': { what: 'rewrite the last commit', danger: 'rewrite' }, '--fixup': 'fixup for a commit', '--no-verify': 'skip hooks', '-F': 'message from file' } },
+      push: { what: 'publish commits', flags: { '-u': 'set upstream', '--force': { what: 'force, overwriting remote', danger: 'force' }, '-f': { what: 'force, overwriting remote', danger: 'force' }, '--force-with-lease': 'force, if nobody else pushed' } },
       pull: { what: 'fetch and integrate', flags: { '--rebase': 'by rebasing', '--ff-only': 'fast-forward only' } },
       fetch: { what: 'download remote commits', flags: { '--all': 'all remotes', '--prune': 'drop deleted branches' } },
-      checkout: { what: 'switch branch or restore files', flags: { '-b': 'new branch', '--': 'files follow' } },
+      checkout: {
+        what: 'switch branch or restore files',
+        // Files after --, the whole tree (.), or -f / -p: uncommitted changes are dropped. A file
+        // named without -- cannot be told from a branch.
+        danger: args => {
+          const files = args.indexOf('--')
+          return (files >= 0 && files < args.length - 1) || args.includes('.') || has(args, '-f', '--force', '-p', '--patch') ? 'discard' : null
+        },
+        flags: { '-b': 'new branch', '--': 'files follow', '-f': 'force, dropping local changes', '--force': 'force, dropping local changes', '-p': 'pick changes to drop', '--patch': 'pick changes to drop' },
+      },
       switch: { what: 'switch branch', flags: { '-c': 'new branch' } },
-      restore: { what: 'restore files', flags: { '--staged': 'unstage' } },
-      branch: { what: 'list or manage branches', flags: { '-a': 'all', '-d': 'delete', '-D': 'FORCE delete', '-r': 'remote', '--show-current': 'print the current one', '-v': 'with last commit' } },
-      rebase: { what: 'replay commits onto another base', flags: { '-i': 'interactive', '--onto': 'onto', '--continue': 'continue', '--abort': 'abort', '--autosquash': 'apply fixups' } },
+      restore: {
+        what: 'restore files',
+        danger: args => (has(args, '--staged', '-S') && !has(args, '--worktree', '-W') ? null : 'discard'),
+        flags: { '--staged': 'unstage', '-S': 'unstage', '--worktree': 'the working files too', '-W': 'the working files too' },
+      },
+      branch: { what: 'list or manage branches', flags: { '-a': 'all', '-d': 'delete', '-D': { what: 'force delete', danger: 'delete' }, '-r': 'remote', '--show-current': 'print the current one', '-v': 'with last commit' } },
+      rebase: {
+        what: 'replay commits onto another base',
+        // --abort and the like rewrite nothing: they stop, edit the plan or show.
+        danger: args => (has(args, '--abort', '--quit', '--edit-todo', '--show-current-patch') ? null : 'rewrite'),
+        flags: { '-i': 'interactive', '--onto': 'onto', '--continue': 'continue', '--abort': 'abort', '--quit': 'stop, leaving HEAD where it is', '--edit-todo': 'edit the plan', '--autosquash': 'apply fixups' },
+      },
       merge: { what: 'merge a branch', flags: { '--no-ff': 'always a merge commit', '--abort': 'abort', '--ff-only': 'fast-forward only' } },
-      stash: { what: 'set changes aside', sub: { push: { what: 'set changes aside' }, pop: { what: 'bring changes back' }, list: { what: 'list stashes' }, apply: { what: 'apply a stash' }, drop: { what: 'drop a stash' } } },
-      reset: { what: 'move the branch / unstage', flags: { '--hard': 'DISCARD all changes', '--soft': 'keep changes staged', '--mixed': 'keep changes unstaged' } },
+      stash: { what: 'set changes aside', sub: { push: { what: 'set changes aside' }, pop: { what: 'bring changes back' }, list: { what: 'list stashes' }, apply: { what: 'apply a stash' }, drop: { what: 'drop a stash', danger: 'delete' }, clear: { what: 'drop every stash', danger: 'delete' } } },
+      reset: { what: 'move the branch / unstage', flags: { '--hard': { what: 'discard all changes', danger: 'discard' }, '--soft': 'keep changes staged', '--mixed': 'keep changes unstaged' } },
       'rev-parse': { what: 'resolve a name to an id', flags: { '--show-toplevel': 'repo root', '--abbrev-ref': 'branch name', 'HEAD': 'current commit' } },
       'merge-base': { what: 'find the common ancestor' },
       remote: { what: 'manage remotes', flags: { '-v': 'with URLs' } },
@@ -144,7 +215,7 @@ const G: Record<string, Entry> = {
       tag: { what: 'list or make tags' },
       worktree: { what: 'manage worktrees', sub: { add: { what: 'add a worktree' }, list: { what: 'list worktrees' }, remove: { what: 'remove a worktree' } } },
       config: { what: 'read or set config' },
-      clean: { what: 'DELETE untracked files', flags: { '-f': 'force', '-d': 'folders too', '-n': 'dry run', '-x': 'ignored files too' } },
+      clean: { what: 'delete untracked files', danger: args => (has(args, '-n', '--dry-run') ? null : 'delete'), flags: { '-f': 'force', '-d': 'folders too', '-n': 'dry run', '--dry-run': 'dry run', '-x': 'ignored files too' } },
     },
   },
   npm: { what: 'npm', sub: { install: { what: 'install dependencies' }, i: { what: 'install dependencies' }, run: { what: 'run a package script' }, test: { what: 'run tests' }, ci: { what: 'clean install' }, view: { what: 'show package info' } } },
@@ -179,51 +250,72 @@ export const basename = (cmd: string) => cmd.slice(cmd.lastIndexOf('/') + 1)
 export const REDIRECT = /^(\d*)(<<<|<<-?|>>|>&|<&|&>>|&>|>\||<>|>|<)/
 
 // Explains a simple command from its unquoted words: what it is and its sub-commands, then each
-// flag it knows, explained ("-r: in folders, recursively").
-export const describeParts = (values: string[]): { what: string; flags: string[] } => {
+// flag it knows, explained ("-r: in folders, recursively"), and the gravest danger of the command,
+// the sub-commands and the flags it matched.
+export const describeParts = (values: string[]): Parts => {
   const name = basename(values[0]!)
   const found = G[name]
   if (!found) {
-    if (name.startsWith('./') || values[0]!.includes('/')) return { what: `run the program ${name}`, flags: [] }
-    return { what: `run ${name}`, flags: [] }
+    if (name.startsWith('./') || values[0]!.includes('/')) return { what: `run the program ${name}`, flags: [], danger: null }
+    return { what: `run ${name}`, flags: [], danger: null }
   }
   let entry: Entry = found
   let label = entry.what
+  let pathDanger = entryDanger(entry, values.slice(1))
   const flagsSeen: string[] = []
-  let flagTable: Record<string, string> = { ...entry.flags }
+  let flagTable: Record<string, Flag> = { ...entry.flags }
   // Walk sub-commands (git stash pop), skipping the parent's flags and their values.
   for (let i = 1; i < values.length; i++) {
     const v = values[i]!
     if (v.startsWith('-')) {
       flagsSeen.push(v)
       // -C <dir> / -F <pkg> / -n <ns>: skip the value too.
-      if (/^-[A-Za-z]$/.test(v) && entry.sub && flagTable[v] && /folder|package|namespace|cluster|project/.test(flagTable[v]!)) i++
+      if (/^-[A-Za-z]$/.test(v) && entry.sub && flagTable[v] && /folder|package|namespace|cluster|project/.test(flagWhat(flagTable[v]!))) i++
       continue
     }
     const sub: Entry | undefined = entry.sub?.[v]
     if (!sub) break
     entry = sub
+    pathDanger = worstDanger(pathDanger, entryDanger(sub, values.slice(i + 1)))
     label = `${name} ${values.slice(1, i + 1).filter(x => !x.startsWith('-')).join(' ')}: ${sub.what}`
     flagTable = { ...flagTable, ...sub.flags }
   }
   for (const v of values.slice(1)) if (v.startsWith('-') && !flagsSeen.includes(v)) flagsSeen.push(v)
-  return { what: label, flags: [...new Set(flagsSeen.flatMap(f => explainFlag(f, flagTable)))] }
+  const known = flagsSeen.flatMap(f => explainFlag(f, flagTable))
+  return {
+    what: label,
+    flags: [...new Set(known.map(k => k.text))],
+    danger: known.reduce((d, k) => worstDanger(d, k.danger), pathDanger),
+  }
 }
 
-const explainFlag = (flag: string, table: Record<string, string>): string[] => {
+// A flag explained ("-r: in folders, recursively") with its danger; bundled short flags give one
+// each. Empty when the table does not know it.
+const explainFlag = (flag: string, table: Record<string, Flag>): { text: string; danger: Danger | null }[] => {
   const [key, val] = flag.includes('=') ? [flag.slice(0, flag.indexOf('=')), flag.slice(flag.indexOf('=') + 1)] : [flag, undefined]
-  if (table[key]) return [`${key}: ${table[key]}${val ? ` ${val}` : ''}`]
+  const f = table[key]
+  if (f) return [{ text: `${key}: ${flagWhat(f)}${val ? ` ${val}` : ''}`, danger: flagDanger(f) }]
   // Bundled short flags: -rn → -r, -n. Numeric (-5) → count.
-  if (/^-\d+$/.test(key)) return [`${key}: ${key.slice(1)} of them`]
+  if (/^-\d+$/.test(key)) return [{ text: `${key}: ${key.slice(1)} of them`, danger: null }]
   if (/^-[A-Za-z]{2,}$/.test(key)) {
     const each = [...key.slice(1)].map(c => `-${c}`)
-    const known = each.filter(c => table[c])
-    if (known.length === each.length) return known.map(c => `${c}: ${table[c]}`)
+    if (each.every(c => table[c])) return each.map(c => ({ text: `${c}: ${flagWhat(table[c]!)}`, danger: flagDanger(table[c]!) }))
   }
   return []
 }
 
 const REDIRECT_TARGET = new RegExp(`${REDIRECT.source}(.*)$`)
+
+// What a redirection destroys: writing to a file (>, >|, &>, or >& followed by a file name rather
+// than a stream number) replaces its content. Appending (>>) and the harmless targets lose nothing.
+export const redirectDanger = (r: string): Danger | null => {
+  const m = REDIRECT_TARGET.exec(r)
+  if (!m) return null
+  const [, , op, target] = m
+  const t = target!.replace(/^['"]|['"]$/g, '')
+  const writes = op === '>' || op === '>|' || op === '&>' || (op === '>&' && !/^(\d+-?|-)$/.test(t))
+  return writes && t !== '' && !harmless(t) ? 'rewrite' : null
+}
 
 export const describeRedirect = (r: string): string => {
   const m = REDIRECT_TARGET.exec(r)
