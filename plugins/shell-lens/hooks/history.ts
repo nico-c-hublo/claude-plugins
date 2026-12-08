@@ -16,8 +16,9 @@ const SAVED_SIZE = 90_000
 // Change the tag when BashCall's fields change: a reload then starts from an empty list. A value
 // added to a field's type needs no new tag: what older code wrote still reads the same. The other way
 // round, older code reading a newer status draws it with no icon or tone: the tag does not guard that.
-// This module is the only writer of `calls` and `saved`: every change goes through `change`. The
-// functions that take $ are declarations: the engine follows $ past an import into those alone.
+// This module is the only writer of `calls`, `saved` and `agents`: a call changes through `change`,
+// a label through `nameAgent`. The functions that take $ are declarations: the engine follows $
+// past an import into those alone.
 const calls = atom({ plugin: 'shell-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
 const saved = atom({ plugin: 'shell-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
 // agentId -> "type: description", the subagents' labels, kept with the calls they ran.
