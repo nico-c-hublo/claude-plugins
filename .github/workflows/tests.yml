@@ -1,0 +1,38 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# pignon is left out: it is an experiment, tested by hand.
+jobs:
+  mods:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: [session-shepherd, shell-lens]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: claude plugin validate plugins/${{ matrix.plugin }}
+      - run: claude plugin test plugins/${{ matrix.plugin }}
+
+  vetting:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The tests build throwaway repos and the runner has no git identity. Global config, not
+      # GIT_AUTHOR_* variables, so the per-repo identity the .mailmap test sets still wins.
+      - run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+      - run: bash plugins/vetting/tests/scan.test.sh
+      - run: bash plugins/vetting/tests/fetch.test.sh
