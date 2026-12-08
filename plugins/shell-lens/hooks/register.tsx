@@ -367,7 +367,9 @@ export const register: Register = (on, options) => {
       ai: null,
     }
     try {
-      if (agentId) await nameAgent($, agentId)
+      // The label is best-effort: a failed lookup must not keep the call out of the list. The call
+      // is then drawn as a subagent's, unnamed, and the agent's next command looks it up again.
+      if (agentId) await nameAgent($, agentId).catch(() => undefined)
       await add($, call)
       await checkPane($).catch(() => undefined)
       // compact and unfold show Haiku's summary under the row, read without opening anything, and
