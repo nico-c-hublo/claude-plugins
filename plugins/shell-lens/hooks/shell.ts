@@ -5,26 +5,19 @@
 
 import { REDIRECT, basename, describeParts, describeRedirect, redirectDanger, worstDanger, type Danger, type Parts } from './glossary'
 
-// How a command is joined to the one before it.
 export type Joiner = 'first' | 'and' | 'or' | 'then' | 'pipe' | 'background'
 
 export type Step = {
   depth: number
   joiner: Joiner
-  // The command as written (redirections included), on one line.
   text: string
   // What it does, in plain words, keyword prefixes (if, while) included: the line beside its code.
   what: string
-  // Each flag it knows, explained ("-r: in folders, recursively").
   flags: string[]
-  // what and flags on one line, flags in brackets.
   explain: string
-  // Redirections and other notes, each already explained.
   notes: string[]
-  // What it destroys, from the glossary entry or flag it matched; null when it is safe. Its nested
-  // commands carry their own.
+  // Null when safe. Nested commands carry their own.
   danger: Danger | null
-  // Commands found inside it, explained one level deeper.
   nested: Step[]
 }
 
@@ -32,18 +25,14 @@ type Word = { raw: string; value: string; subs: string[] }
 type Simple = { words: Word[]; redirects: string[] }
 type Token = { kind: 'word'; word: Word } | { kind: 'op'; op: string } | { kind: 'redir'; text: string; target?: Word }
 
-// A step's one-line explanation, from what it does and its flags.
 const explainOf = (what: string, flags: string[]) => (flags.length > 0 ? `${what} (${flags.join('; ')})` : what)
 
-// The same step, saying something else of what it does.
 const withWhat = (s: Step, what: string): Step => ({ ...s, what, explain: explainOf(what, s.flags) })
 
 const OPERATORS = ['&&', '||', ';;', '|&', '|', ';', '&', '\n']
 
 const isSpace = (c: string) => c === ' ' || c === '\t'
 
-// Reads a $( ... ) or ` ... ` or ${ ... } body starting after its opener; returns the body and
-// the index after its closer.
 const readBalanced = (src: string, start: number, open: string, close: string): [string, number] => {
   let depth = 1
   let i = start
@@ -69,6 +58,19 @@ export const tokenize = (src: string): Token[] => {
   const tokens: Token[] = []
   let i = 0
   const heredocs: string[] = []
+
+  // Their bodies start on the line after the one that opened them.
+  const skipHeredocBodies = () => {
+    i++
+    for (const tag of heredocs.splice(0)) {
+      while (i < src.length) {
+        const end = src.indexOf('\n', i)
+        const line = src.slice(i, end === -1 ? src.length : end)
+        i = end === -1 ? src.length : end + 1
+        if (line.trim() === tag) break
+      }
+    }
+  }
 
   const readWord = (): Word => {
     let raw = ''
@@ -160,16 +162,7 @@ export const tokenize = (src: string): Token[] => {
       continue
     }
     if (c === '\n' && heredocs.length > 0) {
-      // Skip the bodies of the heredocs opened on the line that just ended.
-      i++
-      for (const tag of heredocs.splice(0)) {
-        while (i < src.length) {
-          const end = src.indexOf('\n', i)
-          const line = src.slice(i, end === -1 ? src.length : end)
-          i = end === -1 ? src.length : end + 1
-          if (line.trim() === tag) break
-        }
-      }
+      skipHeredocBodies()
       tokens.push({ kind: 'op', op: '\n' })
       continue
     }
@@ -204,7 +197,6 @@ export const tokenize = (src: string): Token[] => {
     const before = i
     const word = readWord()
     if (i === before) {
-      // Something readWord cannot start on: keep it as a word of one character.
       tokens.push({ kind: 'word', word: { raw: c, value: c, subs: [] } })
       i++
     } else tokens.push({ kind: 'word', word })
@@ -231,7 +223,23 @@ const KEYWORDS: Record<string, string> = {
 
 const MAX_DEPTH = 4
 
-// Explains the commands of a script, in order, nested commands as children.
+const readGroup = (tokens: Token[], from: number, open: string, close: string): { inner: Token[]; end: number } => {
+  let level = 1
+  let end = from
+  const inner: Token[] = []
+  while (end < tokens.length) {
+    const tk = tokens[end]!
+    if (tk.kind === 'op' && tk.op === open) level++
+    if (tk.kind === 'op' && tk.op === close) {
+      level--
+      if (level === 0) break
+    }
+    inner.push(tk)
+    end++
+  }
+  return { inner, end }
+}
+
 export const explainScript = (src: string, depth = 0): Step[] => {
   if (depth > MAX_DEPTH) return []
   const tokens = tokenize(src)
@@ -258,7 +266,6 @@ export const explainScript = (src: string, depth = 0): Step[] => {
         continue
       }
       if (simple.words.length === 0 && (v === 'for' || v === 'select')) {
-        // for NAME in WORDS ; do ... done
         const name = tokens[i + 1]?.kind === 'word' ? (tokens[i + 1] as { word: Word }).word.value : '?'
         let j = i + 2
         const list: string[] = []
@@ -290,20 +297,7 @@ export const explainScript = (src: string, depth = 0): Step[] => {
     } else if (t.op === '(' || t.op === '{') {
       flush()
       const close = t.op === '(' ? ')' : '}'
-      // Find the matching closer by depth, then read the group as a script of its own.
-      let level = 1
-      let j = i + 1
-      const inner: Token[] = []
-      while (j < tokens.length) {
-        const tk = tokens[j]!
-        if (tk.kind === 'op' && tk.op === t.op) level++
-        if (tk.kind === 'op' && tk.op === close) {
-          level--
-          if (level === 0) break
-        }
-        inner.push(tk)
-        j++
-      }
+      const { inner, end } = readGroup(tokens, i + 1, t.op, close)
       const text = renderTokens(inner)
       const what = t.op === '(' ? 'run these in a subshell (a cd or variable inside stays inside)' : 'run these as one group'
       steps.push({
@@ -318,7 +312,7 @@ export const explainScript = (src: string, depth = 0): Step[] => {
         nested: explainScript(text, depth + 1),
       })
       joiner = 'then'
-      i = j + 1
+      i = end + 1
     } else {
       flush()
       if (t.op !== ')' && t.op !== '}') joiner = JOINER[t.op] ?? 'then'
@@ -335,17 +329,16 @@ const renderTokens = (tokens: Token[]): string =>
     .join(' ')
     .replace(/ ;/g, ';')
 
-// Wrappers whose arguments hold the real command: what they add, and where it starts.
-const WRAPPERS: Record<string, { explain: string; skip: (args: string[]) => number }> = {
-  sudo: { explain: 'as root', skip: args => args.findIndex(a => !a.startsWith('-')) },
-  env: { explain: 'with the environment set', skip: args => args.findIndex(a => !a.startsWith('-') && !a.includes('=')) },
-  nohup: { explain: 'immune to hangups', skip: () => 0 },
-  time: { explain: 'timing it', skip: args => args.findIndex(a => !a.startsWith('-')) },
-  nice: { explain: 'at low priority', skip: args => args.findIndex(a => !a.startsWith('-') && !/^\d+$/.test(a)) },
-  timeout: { explain: 'stopping it after a time limit', skip: args => args.findIndex((a, i) => i > 0 && !a.startsWith('-') && /^\D/.test(a)) },
-  command: { explain: 'bypassing aliases and functions', skip: args => args.findIndex(a => !a.startsWith('-')) },
-  exec: { explain: 'replacing the shell', skip: () => 0 },
-  caffeinate: { explain: 'keeping the Mac awake', skip: args => args.findIndex(a => !a.startsWith('-')) },
+const WRAPPERS: Record<string, { explain: string; commandAt: (args: string[]) => number }> = {
+  sudo: { explain: 'as root', commandAt: args => args.findIndex(a => !a.startsWith('-')) },
+  env: { explain: 'with the environment set', commandAt: args => args.findIndex(a => !a.startsWith('-') && !a.includes('=')) },
+  nohup: { explain: 'immune to hangups', commandAt: () => 0 },
+  time: { explain: 'timing it', commandAt: args => args.findIndex(a => !a.startsWith('-')) },
+  nice: { explain: 'at low priority', commandAt: args => args.findIndex(a => !a.startsWith('-') && !/^\d+$/.test(a)) },
+  timeout: { explain: 'stopping it after a time limit', commandAt: args => args.findIndex((a, i) => i > 0 && !a.startsWith('-') && /^\D/.test(a)) },
+  command: { explain: 'bypassing aliases and functions', commandAt: args => args.findIndex(a => !a.startsWith('-')) },
+  exec: { explain: 'replacing the shell', commandAt: () => 0 },
+  caffeinate: { explain: 'keeping the Mac awake', commandAt: args => args.findIndex(a => !a.startsWith('-')) },
 }
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
@@ -356,7 +349,6 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
   const notes = simple.redirects.map(describeRedirect)
   const nested: Step[] = []
 
-  // VAR=value assignments before the command.
   let k = 0
   const assigns: string[] = []
   while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]!.raw)) assigns.push(words[k++]!.raw.split('=')[0]!)
@@ -373,7 +365,7 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
     const name = basename(values[0]!)
     const wrap = WRAPPERS[name]
     if (wrap) {
-      const at = wrap.skip(values.slice(1))
+      const at = wrap.commandAt(values.slice(1))
       if (at >= 0) {
         const inner = values.slice(1 + at)
         parts = { what: `run the command below ${wrap.explain}`, flags: [], danger: null }
@@ -429,8 +421,6 @@ const xargsCommandAt = (values: string[]): number => {
 
 const quoteAll = (values: string[]) => values.map(v => (/^[\w@%+=:,./{}-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`)).join(' ')
 
-// The command laid out to read: each top-level command on its own line, pipes and && / ||
-// leading the line they join, nested groups indented. Heredoc bodies and quotes are kept as is.
 export const pretty = (src: string): string => {
   const out: string[] = []
   let line = ''
@@ -538,14 +528,11 @@ export const pretty = (src: string): string => {
   return out.join('\n')
 }
 
-// How tangled a command is: the number of commands in it, nested ones included.
 export const countSteps = (steps: Step[]): number => steps.reduce((n, s) => n + 1 + countSteps(s.nested), 0)
 
-// The danger of the first destructive step, nested ones included, as the word a folded row
-// flags (DELETE). Null when the command deletes, forces, rewrites, discards or merges nothing.
-export const danger = (steps: Step[]): Uppercase<Danger> | null => {
+export const firstDanger = (steps: Step[]): Uppercase<Danger> | null => {
   for (const s of steps) {
-    const found = (s.danger?.toUpperCase() as Uppercase<Danger> | undefined) ?? danger(s.nested)
+    const found = (s.danger?.toUpperCase() as Uppercase<Danger> | undefined) ?? firstDanger(s.nested)
     if (found) return found
   }
   return null
@@ -560,7 +547,7 @@ const GROUPS = new Set(['(', ')', '{', '}'])
 const LEADS = new Set(['if', 'elif', 'while', 'until', '!'])
 const LEAD_OPS = new Set(['&&', '||', '|', '|&'])
 
-// A line's command words and redirections up to its first operator, written as Step.text writes them.
+// Written as explainSimple writes Step.text: annotate compares the two.
 const lineText = (tokens: Token[]): string => {
   const words: string[] = []
   const redirects: string[] = []
@@ -619,12 +606,9 @@ export const annotate = (src: string): Row[] | null => {
   return k === steps.length ? rows : null
 }
 
-// A step's flags and redirections on one line, each "-r in folders, recursively".
 export const details = (s: Step): string => [...s.flags, ...s.notes].map(x => x.replace(': ', ' ')).join(' · ')
 
-// A line of code cut to fit `width` columns, at a space or after a `/` rather than mid-word, each
-// following piece indented two past the line's own indent. A word longer than the room is cut
-// where the room ends. Only for drawing: the command itself is never changed.
+// Only for drawing: the command itself is never changed.
 export const breakLine = (line: string, width: number): string => {
   if (line.length <= width || width < 12) return line
   const pad = ' '.repeat(line.length - line.trimStart().length + 2)

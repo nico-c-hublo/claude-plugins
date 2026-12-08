@@ -1,9 +1,6 @@
-// What shell-lens keeps for the session in $.state.
-
 // unknown: it was running when the conversation closed, and a resume or a fork has no result for it.
 export type CallStatus = 'running' | 'ok' | 'error' | 'denied' | 'background' | 'unknown'
 
-// One Bash call, from the moment it is asked for to its result.
 export type BashCall = {
   id: string
   // The subagent or teammate loop that ran it; null on the main conversation.
@@ -28,30 +25,28 @@ export type BashCall = {
   ai: Record<number, string> | null
 }
 
+export type AgentLabels = Record<string, string>
+
 declare module 'claude-code' {
   interface PluginState {
     'shell-lens': {
       calls: Shaped<BashCall[]>
-      // Calls whose open/closed state the person flipped from the default.
+      // Flipped from the default: the newest card open, the others folded.
       toggled: string[]
-      // Calls showing their whole output rather than the tail.
       full: string[]
-      // agentId -> "type: description", for the label on each call.
-      agents: Record<string, string>
+      agents: AgentLabels
       // Bumped every second while a call runs, so elapsed times move.
       tick: number
-      // Haiku's one-line summary of a call, by tool_use_id, shown under its row in the
-      // transcript. One member per call, so a summary arriving redraws that row alone.
+      // One member per call, so a summary arriving redraws that row alone.
       summaries: StateFamily<string>
       // The history kept with the conversation (lasts: 'transcript'), so a resume or a fork shows
       // it again: the last calls, their output cut short, and the labels of their agents.
-      saved: Shaped<{ calls: BashCall[]; agents: Record<string, string> }>
+      saved: Shaped<{ calls: BashCall[]; agents: AgentLabels }>
       // Whether the pane is drawn and in front; the status line counts running commands otherwise.
       paneShown: boolean
       // In the inline transcript mode, the calls whose card the person opened there: a card is
       // folded to its header until then.
       inlineOpened: string[]
-      // The calls whose Haiku explanation is on its way, so their open card says so.
       asking: string[]
       // The calls Haiku was asked about, so each is asked once, a reload included.
       asked: string[]

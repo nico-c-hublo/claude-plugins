@@ -1,16 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, StateDollar } from 'claude-code'
 
-import type { BashCall } from '../types'
+import type { AgentLabels, BashCall } from '../types'
 
-// The calls the session keeps, newest last, and each output's last characters.
 export const KEEP_CALLS = 100
 const KEEP_OUTPUT = 64_000
-// The calls the pane shows, and the most the conversation keeps.
+// Also how many calls the conversation keeps, so a resume shows what the pane showed.
 export const SHOWN_CALLS = 40
-// What is kept with the conversation: the calls the pane shows, each output's last characters, and
-// the whole under the engine's 100,000 characters a value.
 const SAVED_OUTPUT = 2_000
+// The engine keeps at most 100,000 characters a value.
 const SAVED_SIZE = 90_000
 // A command longer than SAVED_COMMAND (a long heredoc, say) is kept as its start, with a last line
 // saying the rest was not kept. The cut one is exactly SAVED_COMMAND long, so it is never cut twice.
@@ -20,26 +18,21 @@ const COMMAND_CUT = '\n# … the rest of this command was not kept with the conv
 // own, rather than with every call before it.
 const SAVED_CALL = SAVED_SIZE / 2
 
-// Change the tag when BashCall's fields change: a reload then starts from an empty list. A value
-// added to a field's type needs no new tag: what older code wrote still reads the same. The other way
-// round, older code reading a newer status draws it with no icon or tone: the tag does not guard that.
-// This module is the only writer of `calls`, `saved` and `agents`: a call changes through `change`,
-// a label through `nameAgent`. The functions that take $ are declarations: the engine follows $
-// past an import into those alone.
+// This module alone writes `calls`, `saved` and `agents`. Its functions that take $ are declarations:
+// the engine follows $ past an import into those alone.
+
+// Change the tag when BashCall's fields change: a reload then starts from an empty list. A value added
+// to a field's type needs no new tag, but older code draws a newer status with no icon.
 const calls = atom({ plugin: 'shell-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
 const saved = atom({ plugin: 'shell-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
-// agentId -> "type: description", the subagents' labels, kept with the calls they ran.
 const agents = atom({ plugin: 'shell-lens', key: 'agents' } as const, {})
 
 export const tail = (text: string, max = KEEP_OUTPUT) => (text.length > max ? text.slice(text.length - max) : text)
 
 const CUT_OFF = 'Its result was not kept: the conversation closed while it ran.'
 
-// The saved calls this session has not run, with the session's own: a resume or a fork brings the
-// saved ones back. One that was running when the conversation closed has no result to show, and
-// may have succeeded as well as failed: it is neither. Up to 0.10.0 such a call was kept as failed,
-// with the same note: it comes back without a result too. One in the background keeps the output it
-// had printed.
+// A call running when the conversation closed may have succeeded or failed: it comes back as
+// neither, as does one kept as failed with the same note up to 0.10.0.
 const merge = (kept: BashCall[], live: BashCall[]): BashCall[] => {
   const ids = new Set(live.map(c => c.id))
   const restored = kept
@@ -52,12 +45,11 @@ const merge = (kept: BashCall[], live: BashCall[]): BashCall[] => {
   return [...restored, ...live].sort((a, b) => a.startedAt - b.startedAt)
 }
 
-// The start of a command, cut to SAVED_COMMAND with a last line saying so.
 const head = (command: string) =>
   command.length > SAVED_COMMAND ? command.slice(0, SAVED_COMMAND - COMMAND_CUT.length) + COMMAND_CUT : command
 
-// One call as saved with the conversation: its command's start and each output's tail. Haiku's lines
-// follow the lines of the whole command, so a cut command keeps none: its card may ask again.
+// Haiku's lines follow the lines of the whole command, so a cut command keeps none: its card may
+// ask again.
 const forSaving = (c: BashCall): BashCall => {
   const command = head(c.command)
   return {
@@ -69,9 +61,7 @@ const forSaving = (c: BashCall): BashCall => {
   }
 }
 
-// The history as it is kept: the last calls shown, each one cut short, a call too large even then
-// left out, and the oldest dropped past the size.
-const compact = (list: BashCall[], labels: Record<string, string>) => {
+const compact = (list: BashCall[], labels: AgentLabels) => {
   let kept = list
     .slice(-SHOWN_CALLS)
     .map(forSaving)
@@ -84,7 +74,6 @@ const compact = (list: BashCall[], labels: Record<string, string>) => {
   return value()
 }
 
-// A list mapper that changes one call.
 const patching =
   (id: string, change: (call: BashCall) => Partial<BashCall>) =>
   (list: BashCall[]): BashCall[] =>
@@ -105,12 +94,10 @@ function change($: StateDollar, fn: (list: BashCall[]) => BashCall[], keptMapper
   return run
 }
 
-// A call that starts, after the session's others; the oldest go past KEEP_CALLS.
 export function add($: StateDollar, call: BashCall) {
   return change($, list => [...list, call].slice(-KEEP_CALLS))
 }
 
-// A subagent's label, found the first time it runs a command.
 export async function nameAgent($: StateDollar & Pick<CoreEngineInterface, 'agent'>, agentId: string) {
   if (agentId in (await read($, agents))) return
   const found = (await $.agent.list()).find(a => a.id === agentId)
@@ -124,18 +111,15 @@ export function patch($: StateDollar, id: string, fn: (call: BashCall) => Partia
   return change($, patching(id, fn), patching(id, fn))
 }
 
-// The calls this session ran, without those a resume or a fork brought back: what still runs.
-export function live($: StateDollar) {
+export function sessionCalls($: StateDollar) {
   return read($, calls)
 }
 
-// The calls and the subagents' labels: the session's own, with those a resume or a fork brought back.
-export async function known($: StateDollar) {
+export async function allCalls($: StateDollar) {
   const kept = await read($, saved)
   return { calls: merge(kept.calls, await read($, calls)), labels: { ...kept.agents, ...(await read($, agents)) } }
 }
 
-// The call a transcript row stands for, as the pane keeps it; null once it is gone from the list.
 export async function callFor($: StateDollar, id: string) {
-  return (await known($)).calls.find(c => c.id === id) ?? null
+  return (await allCalls($)).calls.find(c => c.id === id) ?? null
 }
