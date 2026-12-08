@@ -26,13 +26,18 @@ const setUp = (on: On, result: (command: string) => object, reply?: string | (()
   const asked: string[] = []
   const ids: string[] = []
   const placements: (string | undefined)[] = []
+  // Set to make the subagents' lookup fail.
+  const agentList = { fails: false }
   on('command.register', () => ({ value: { command: 'shell-lens' } }))
   on('ui.open', (_, e) => {
     placements.push((e as { placement?: string }).placement)
     return { value: { isPlaced: true } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('agent.list', () => ({ value: [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }] as never }))
+  on('agent.list', () => {
+    if (agentList.fails) throw new Error('agent list unavailable')
+    return { value: [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }] as never }
+  })
   on('model.complete', async (_, e) => {
     asked.push((e as { prompt: string }).prompt)
     const text = typeof reply === 'function' ? await reply() : reply
@@ -42,7 +47,7 @@ const setUp = (on: On, result: (command: string) => object, reply?: string | (()
     ids.push((e as { tool_use_id: string }).tool_use_id)
     return result((e as { command: string }).command) as never
   })
-  return { clock, asked, ids, placements }
+  return { clock, asked, ids, placements, agentList }
 }
 
 test('a finished command shows its description, each line explained, and its output', async ($, on) => {
@@ -138,6 +143,26 @@ test("a subagent's open command names its task", async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /⑂ Explore: Find the parser/ })).toBeTruthy()
   await ui.unmount()
+})
+
+test("a subagent's command still shows, with its result, when its agent can't be looked up", async ($, on) => {
+  const { agentList } = setUp(on, () => ({ result: { stdout: 'found it\n', stderr: '', interrupted: false } }))
+  agentList.fails = true
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls src', description: 'List the sources', agentId: 'ag1' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /List the sources/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^found it$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^⑂ subagent$/ })).toBeTruthy()
+  await ui.unmount()
+
+  // No label was kept: the agent's next command, once the lookup works, names it.
+  agentList.fails = false
+  await $.tool.call({ tool: 'Bash', command: 'ls tests', description: 'List the tests', agentId: 'ag1' })
+  const after = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await after.find({ type: 'Text', text: /⑂ Explore: Find the parser/ })).toBeTruthy()
+  await after.unmount()
 })
 
 test("pressing a subagent's tag opens its conversation; the status and the title still fold the card", async ($, on) => {
