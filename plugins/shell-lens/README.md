@@ -68,3 +68,5 @@ claude plugin test plugins/shell-lens
 ```
 
 `hooks/shell.ts` reads the shell, `hooks/glossary.ts` holds the command and flag explanations (add the tools you use there), `hooks/screen.ts` is the terminal emulator, `hooks/explain.ts` asks Haiku and reads its answer, `hooks/paths.ts` finds the file paths in the output, and `hooks/register.tsx` holds the hooks and the pane.
+
+To mark a command, sub-command or flag as destructive, give its glossary entry a `danger`: `delete`, `discard`, `rewrite`, `force` or `merge`. A flag then takes the form `{ what, danger }` in place of its text, for example `'--hard': { what: 'discard all changes', danger: 'discard' }`. That field, not the wording, raises the `▲` warning, so write the text in plain case. When a step has more than one danger, the first in that list wins.

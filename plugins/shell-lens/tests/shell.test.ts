@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { annotate, breakLine, countSteps, danger, details, explainScript, pretty } from '../hooks/shell'
 import { plain, render } from '../hooks/screen'
 import { MAX_LINES, parse, prompt } from '../hooks/explain'
+import { worse } from '../hooks/glossary'
 
 // The breakdown: commands split where the shell splits them, joined as the shell joins them.
 
@@ -33,7 +34,7 @@ test('nested scripts are explained one level deeper', async () => {
   const [step] = explainScript(`bash -c 'cd /tmp && rm -rf build'`)
   expect(step!.explain).toBe('run a bash script given inline')
   expect(step!.nested.map(s => s.text)).toEqual(['cd /tmp', 'rm -rf build'])
-  expect(step!.nested[1]!.explain).toContain('DELETE files')
+  expect(step!.nested[1]!.explain).toContain('delete files')
 
   const [sub] = explainScript('echo "branch: $(git rev-parse --abbrev-ref HEAD)"')
   expect(sub!.nested[0]!.text).toBe('git rev-parse --abbrev-ref HEAD')
@@ -99,6 +100,27 @@ test('danger names the first destructive word, nested steps included', async () 
   expect(danger(explainScript('find . -name "*.tmp" -exec rm {} \;'))).toBe('DELETE')
   expect(danger(explainScript('git reset --hard HEAD~1'))).toBe('DISCARD')
   expect(danger(explainScript('ls -la && git status'))).toBeNull()
+})
+
+test('danger comes from the glossary entry, never from the words of the command', async () => {
+  // A program name in capitals is not a warning.
+  expect(danger(explainScript('./scripts/FORCE-sync.sh'))).toBeNull()
+  // -D deletes, by force: the kind of loss wins, whatever the order of the words.
+  expect(danger(explainScript('git branch -D old'))).toBe('DELETE')
+  // The safe form of a forced push is written "force" and stays safe.
+  expect(danger(explainScript('git push --force-with-lease'))).toBeNull()
+  // The step carries the kind; its explanation is in plain case.
+  const [step] = explainScript('git reset --hard HEAD~1')
+  expect(step!.danger).toBe('discard')
+  expect(step!.explain).toContain('--hard: discard all changes')
+})
+
+test('when a step has several dangers, a fixed order picks one', async () => {
+  expect(worse('force', 'delete')).toBe('delete')
+  expect(worse('delete', 'force')).toBe('delete')
+  expect(worse('merge', 'rewrite')).toBe('rewrite')
+  expect(worse(null, 'merge')).toBe('merge')
+  expect(worse(null, null)).toBeNull()
 })
 
 // Each line of the laid-out command beside the step it runs.
