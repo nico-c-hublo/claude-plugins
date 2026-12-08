@@ -30,7 +30,8 @@ const tick = atom({ plugin: 'shell-lens', key: 'tick' } as const, 0)
 const summaries = atom({ plugin: 'shell-lens', key: 'summaries' } as const, '')
 const saved = atom({ plugin: 'shell-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
 const paneShown = atom({ plugin: 'shell-lens', key: 'paneShown' } as const, true)
-const inlineFolded = atom({ plugin: 'shell-lens', key: 'inlineFolded' } as const, [])
+const inlineOpened = atom({ plugin: 'shell-lens', key: 'inlineOpened' } as const, [])
+const asking = atom({ plugin: 'shell-lens', key: 'asking' } as const, [])
 
 // What a card needs from where it is drawn: the pane, or a Bash row of the transcript (inline mode).
 type CardContext = {
@@ -42,8 +43,10 @@ type CardContext = {
   now: number
   fullIds: string[]
   isOpen: (call: BashCall) => boolean
+  // The calls whose Haiku answer is on its way: their open card says so under its header.
+  askingIds: string[]
   keys: (call: BashCall, hotkey: string) => { plain?: true; hotkey?: string }
-  toggle: (id: string) => unknown
+  toggle: (call: BashCall) => unknown
   toggleFull: (id: string) => unknown
   copy: (call: BashCall) => unknown
   openAgent: (agentId: string) => unknown
@@ -167,15 +170,19 @@ const patching =
 // copy together, so two at once (a result, a background poll, Haiku's lines) could otherwise write
 // the older list last.
 let changing: Promise<unknown> = Promise.resolve()
-const change = ($: StateDollar, fn: (list: BashCall[]) => BashCall[]): Promise<void> => {
+const change = ($: StateDollar, fn: (list: BashCall[]) => BashCall[], keptFn = (list: BashCall[]) => list): Promise<void> => {
   const run = changing.then(async () => {
     const list = await update($, calls, fn)
     const labels = await read($, agents)
-    await update($, saved, kept => compact(merge(kept.calls, list), { ...kept.agents, ...labels }), { lasts: 'transcript' })
+    await update($, saved, kept => compact(merge(keptFn(kept.calls), list), { ...kept.agents, ...labels }), { lasts: 'transcript' })
   })
   changing = run.catch(() => undefined)
   return run
 }
+
+// One call changed wherever it is kept: in the session's list, or among those a resume or a fork
+// brought back, which only the kept copy holds.
+const patch = ($: StateDollar, id: string, fn: (call: BashCall) => Partial<BashCall>) => change($, patching(id, fn), patching(id, fn))
 
 // The calls and the subagents' labels: the session's own, with those a resume or a fork brought back.
 const known = async ($: StateDollar) => {
@@ -193,8 +200,52 @@ const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
   if ((await read($, paneShown)) !== isShown) await update($, paneShown, () => isShown)
 }
 
+// The calls Haiku was asked about, so none is asked twice: a card opened again, or opened in the
+// pane and in the transcript both. The oldest go past PARSED_MAX, more than the calls kept. It starts
+// over on a reload; a call that already holds Haiku's lines is not asked again either.
+const asked = new Set<string>()
+
+type ExplainMode = 'complex' | 'always' | 'off'
+
+// Whether the `explain` option finds the command worth asking Haiku about.
+const isWorthAsking = (command: string, mode: ExplainMode) => {
+  if (mode !== 'complex') return mode === 'always'
+  const steps = explainScript(command)
+  return countSteps(steps) >= 3 || steps.some(s => s.nested.length > 0) || command.length > 160
+}
+
+// Haiku's explanation of a call: its summary, for the transcript and the inline card, and its lines,
+// for the open card. Asked once per call, from the tool.call hook in the compact and unfold modes or
+// while the pane shows, and from the open buttons of the pane and of the inline card. After the hook
+// or the press, so neither the command nor the press waits on the model.
+const explainCall = ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>, call: BashCall, mode: ExplainMode) => {
+  if (asked.has(call.id) || call.ai !== null || !isWorthAsking(call.command, mode)) return
+  asked.add(call.id)
+  if (asked.size > PARSED_MAX) asked.delete(asked.values().next().value!)
+  $.clock.after(0, () => {
+    void (async () => {
+      await update($, asking, ids => [...ids, call.id])
+      try {
+        const reply = await $.model.complete({
+          model: 'haiku',
+          system: EXPLAIN_SYSTEM,
+          prompt: prompt(call.description, call.command),
+          maxTokens: 800,
+        })
+        if (!reply.isAnswered) return
+        // Unnumbered or off the lines: the glossary stays.
+        const { summary, lines: ai } = parse(reply.text, lines(call.command).length)
+        if (summary !== null) await update($, memberOf(summaries, { requestId: call.id }), () => summary)
+        if (Object.keys(ai).length > 0) await patch($, call.id, () => ({ ai }))
+      } finally {
+        await update($, asking, ids => ids.filter(x => x !== call.id))
+      }
+    })().catch(() => undefined)
+  })
+}
+
 export const register: Register = (on, options) => {
-  const explainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
+  const explainMode: ExplainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
   const transcriptMode = options.transcript === 'unfold' || options.transcript === 'inline' ? options.transcript : 'compact'
   // What each background output file held at the last poll, for the calls still polled.
@@ -227,6 +278,8 @@ export const register: Register = (on, options) => {
       argumentHint: '[full]',
     })
     if (options.openAtStart !== false) void $.ui.open({ id: PANE, title: TITLE })
+    // A reload runs this again and drops the requests in flight: no card goes on waiting for them.
+    await update($, asking, () => [])
 
     // Elapsed times move while something runs, and the status line hears whether the pane shows.
     $.clock.every(1_000, () => {
@@ -250,7 +303,7 @@ export const register: Register = (on, options) => {
           const text = await $.fs.read(call.backgroundPath!).catch(() => null)
           if (text === null || text === seen.get(call.id)) continue
           seen.set(call.id, text)
-          await change($, patching(call.id, () => ({ stdout: tail(text), endedAt: now })))
+          await patch($, call.id, () => ({ stdout: tail(text), endedAt: now }))
         }
       })().catch(() => undefined)
     })
@@ -287,14 +340,16 @@ export const register: Register = (on, options) => {
   // card in the pane light together.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.props.tool !== 'Bash') return next(e)
-    // Inline: the call's card in place of the row and its output, as the pane draws it, open by
-    // default and folded to its header with Collapse. A call gone from the list keeps the row.
+    // Inline: the call's card in place of the row and its output, as the pane draws it, folded to
+    // its header by default, so the transcript does not scroll past whole cards while Claude works.
+    // Pressing the header opens it, and asks Haiku the first time; Collapse folds it again. A call
+    // gone from the list keeps the row.
     if (transcriptMode === 'inline') {
       const { calls: all, labels } = await known($)
       const call = all.find(c => c.id === e.props.tool_use_id)
       if (call !== undefined) {
         if (call.status === 'running') await read($, tick)
-        const folded = await read($, inlineFolded)
+        const opened = await read($, inlineOpened)
         const summary = await read($, memberOf(summaries, e))
         const { card } = cards({
           els: $.ui.resolve(e),
@@ -304,9 +359,14 @@ export const register: Register = (on, options) => {
           labels,
           now: await $.clock.now(),
           fullIds: await read($, full),
-          isOpen: c => !folded.includes(c.id),
+          isOpen: c => opened.includes(c.id),
+          askingIds: await read($, asking),
           keys: () => ({}),
-          toggle: id => update($, inlineFolded, flip(id)),
+          toggle: async c => {
+            const isOpening = !opened.includes(c.id)
+            await update($, inlineOpened, flip(c.id))
+            if (isOpening) explainCall($, c, explainMode)
+          },
           toggleFull: id => update($, full, flip(id)),
           copy: copier($, e.surface),
           openAgent: agentOpener($),
@@ -433,28 +493,10 @@ export const register: Register = (on, options) => {
       }
       await change($, list => [...list, call].slice(-KEEP_CALLS))
       await checkPane($).catch(() => undefined)
-      if (explainMode !== 'off') {
-        const { steps } = analysis(id, e.command)
-        const isComplex = countSteps(steps) >= 3 || steps.some(s => s.nested.length > 0) || e.command.length > 160
-        if (explainMode === 'always' || isComplex) {
-          // After the hook, so the command never waits on the model.
-          $.clock.after(0, () => {
-            void (async () => {
-              const reply = await $.model.complete({
-                model: 'haiku',
-                system: EXPLAIN_SYSTEM,
-                prompt: prompt(call.description, e.command),
-                maxTokens: 800,
-              })
-              if (!reply.isAnswered) return
-              // Unnumbered or off the lines: the glossary stays.
-              const { summary, lines: ai } = parse(reply.text, lines(e.command).length)
-              if (summary !== null) await update($, memberOf(summaries, { requestId: id }), () => summary)
-              if (Object.keys(ai).length > 0) await change($, patching(id, () => ({ ai })))
-            })().catch(() => undefined)
-          })
-        }
-      }
+      // compact and unfold show Haiku's summary under the row, read without opening anything, and
+      // the pane's newest card is open: both ask now. Inline with the pane hidden, the summary and
+      // the lines are read in an open card only, and the card asks when it is first opened.
+      if (transcriptMode !== 'inline' || (await read($, paneShown))) explainCall($, call, explainMode)
     } catch {
       // The pane is a view: whatever fails here, the command still runs.
     }
@@ -464,16 +506,16 @@ export const register: Register = (on, options) => {
     try {
       const endedAt = await $.clock.now()
       if (ran.deny !== undefined) {
-        await change($, patching(id, () => ({ status: 'denied', endedAt, note: ran.deny })))
+        await patch($, id, () => ({ status: 'denied', endedAt, note: ran.deny }))
       } else if (ran.isError) {
         const text = ran.text ?? ''
         const code = /Exit code (\d+)/.exec(text)
-        await change($, patching(id, () => ({
+        await patch($, id, () => ({
           status: 'error',
           endedAt,
           exitCode: code ? Number(code[1]) : null,
           stdout: tail(text.replace(/^Exit code \d+\n?/, '')),
-        })))
+        }))
       } else {
         const r = (ran.result ?? {}) as Partial<{
           stdout: string
@@ -494,14 +536,14 @@ export const register: Register = (on, options) => {
           r.backgroundTaskId ? `Running in the background (task ${r.backgroundTaskId}).` : '',
         ].filter(Boolean)
         const isBackground = Boolean(r.backgroundTaskId)
-        await change($, patching(id, () => ({
+        await patch($, id, () => ({
           status: isBackground ? 'background' : 'ok',
           endedAt,
           stdout: tail(stdout),
           stderr: tail(r.stderr ?? ''),
           note: notes.join(' '),
           backgroundPath: r.backgroundOutputPath ?? null,
-        })))
+        }))
       }
     } catch {
       // Same: never let the view change what the model gets.
@@ -512,7 +554,7 @@ export const register: Register = (on, options) => {
   // A call's card, as the pane draws it and, in the inline transcript mode, under its row.
   const cards = (ctx: CardContext) => {
     const { Box, Text, Button, Code, Link, Progress } = ctx.els
-    const { width, isFullWindow, viewAgent, labels, now, fullIds, isOpen, keys, toggle, toggleFull, copy, openAgent, summaryOf } = ctx
+    const { width, isFullWindow, viewAgent, labels, now, fullIds, isOpen, askingIds, keys, toggle, toggleFull, copy, openAgent, summaryOf } = ctx
     // A line of output in its colours; the file paths in it are links that open the file.
     const spans = (line: Line) =>
       line.length === 0 ? (
@@ -691,7 +733,7 @@ export const register: Register = (on, options) => {
         return (
           <Box flexDirection="row" gap={1}>
             <Box flexShrink={0}>
-              <Button key={`head-${call.id}`} plain label={`${ICON[call.status]} ${time}`} onPress={() => toggle(call.id)}>
+              <Button key={`head-${call.id}`} plain label={`${ICON[call.status]} ${time}`} onPress={() => toggle(call)}>
                 <Box flexDirection="row" gap={1}>
                   {status}
                 </Box>
@@ -703,7 +745,7 @@ export const register: Register = (on, options) => {
               </Button>
             </Box>
             <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-              <Button key={`title-${call.id}`} plain label={title} onPress={() => toggle(call.id)}>
+              <Button key={`title-${call.id}`} plain label={title} onPress={() => toggle(call)}>
                 <Box flexDirection="row" gap={1}>
                   {what}
                 </Box>
@@ -713,7 +755,7 @@ export const register: Register = (on, options) => {
         )
       }
       return (
-        <Button key={`head-${call.id}`} plain label={label} onPress={() => toggle(call.id)}>
+        <Button key={`head-${call.id}`} plain label={label} onPress={() => toggle(call)}>
           <Box flexDirection="row" gap={1}>
             {status}
             {agentType !== null && <Box flexShrink={0}>{tag}</Box>}
@@ -805,6 +847,7 @@ export const register: Register = (on, options) => {
           hover={{ scope: scope(call.id), borderColor: 'claude' }}
         >
           {header(call)}
+          {askingIds.includes(call.id) && <Text dimColor>✦ asking Haiku…</Text>}
           {call.agentId !== null && (
             <Text color="suggestion" wrap="truncate-end">{`⑂ ${labels[call.agentId] ?? 'subagent'}`}</Text>
           )}
@@ -822,7 +865,7 @@ export const register: Register = (on, options) => {
           {output(call)}
           <Box gap={2} marginTop={1}>
             <Button key={`copy-${call.id}`} label="Copy command" variant="primary" {...keys(call, 'c')} onPress={() => copy(call)} />
-            <Button key={`fold-${call.id}`} label="Collapse" dimColor {...keys(call, 'x')} onPress={() => toggle(call.id)} />
+            <Button key={`fold-${call.id}`} label="Collapse" dimColor {...keys(call, 'x')} onPress={() => toggle(call)} />
           </Box>
         </Box>
       )
@@ -837,6 +880,7 @@ export const register: Register = (on, options) => {
     const { calls: all, labels } = await known($)
     const flipped = await read($, toggled)
     const fullIds = await read($, full)
+    const askingIds = await read($, asking)
     await read($, tick)
     const now = await $.clock.now()
     const width = Math.max(20, e.props.bodyColumns)
@@ -862,8 +906,15 @@ export const register: Register = (on, options) => {
       now,
       fullIds,
       isOpen,
+      askingIds,
       keys,
-      toggle: id => update($, toggled, flip(id)),
+      // A card opened here asks Haiku, the first time, when the tool.call hook did not (the pane
+      // hidden in the inline mode).
+      toggle: async call => {
+        const isOpening = !isOpen(call)
+        await update($, toggled, flip(call.id))
+        if (isOpening) explainCall($, call, explainMode)
+      },
       toggleFull: id => update($, full, flip(id)),
       copy: copier($, e.surface),
       openAgent: agentOpener($),
