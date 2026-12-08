@@ -98,6 +98,16 @@ At the prompt of a terminal session:
 /plugin install pignon --marketplace nico-c-hublo/claude-plugins
 ```
 
+Answer `y` to add the marketplace, then pick a scope (user scope loads it in every session).
+
+From a shell:
+
+```
+claude plugin install pignon --marketplace nico-c-hublo/claude-plugins
+```
+
+In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `nico-c-hublo/claude-plugins`, then Add plugin.
+
 It starts in shadow mode, which decides and shows without switching. To judge whether the decisions are good enough to go live, see [Setting up a measurement](#setting-up-a-measurement).
 
 ## Watching the decisions
