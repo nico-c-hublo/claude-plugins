@@ -1,6 +1,6 @@
 {
   "name": "shell-lens",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "author": {
     "name": "nico-c-hublo"
   },
@@ -16,14 +16,14 @@
     "explain": {
       "type": "string",
       "title": "Model explanation",
-      "description": "complex: Haiku explains commands of 3 or more steps, with nested scripts, or over 160 characters. always: every command. off: the built-in breakdown only.",
+      "description": "complex: Haiku explains commands of 3 or more steps, with nested scripts, or over 160 characters. always: every command. off: the built-in breakdown only. In the inline transcript mode with the Bash pane hidden, a command is explained when you first open its card, not when it starts.",
       "options": ["complex", "always", "off"],
       "default": "complex"
     },
     "transcript": {
       "type": "string",
       "title": "Tool runs in the transcript",
-      "description": "compact: a folded run of tool calls stays one line, with the delete warning and Haiku's summary on a dim line under it. unfold: a run with a warning or a summary opens, all its calls and their output. inline: each shell command is drawn as its Bash pane card in place of its row and output, and a run holding one opens.",
+      "description": "compact: a folded run of tool calls stays one line, with the delete warning and Haiku's summary on a dim line under it. unfold: a run with a warning or a summary opens, all its calls and their output. inline: each shell command is drawn as its Bash pane card in place of its row and output, folded to its header row until you press it, and a run holding one opens.",
       "options": ["compact", "unfold", "inline"],
       "default": "compact"
     },

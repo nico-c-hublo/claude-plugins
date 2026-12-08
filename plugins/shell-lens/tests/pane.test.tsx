@@ -20,8 +20,8 @@ const PANE = {
 // The test runner's timer, which the plugin typings leave out.
 declare const setTimeout: (run: () => void, ms: number) => unknown
 
-// Haiku's reply, when a test gives one; otherwise the model never answers.
-const setUp = (on: On, result: (command: string) => object, reply?: string) => {
+// Haiku's reply, when a test gives one (a promise to hold it back); otherwise the model never answers.
+const setUp = (on: On, result: (command: string) => object, reply?: string | (() => Promise<string>)) => {
   const clock = mock.clock(on, { now: 1_000 })
   const asked: string[] = []
   const ids: string[] = []
@@ -33,9 +33,10 @@ const setUp = (on: On, result: (command: string) => object, reply?: string) => {
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('agent.list', () => ({ value: [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }] as never }))
-  on('model.complete', (_, e) => {
+  on('model.complete', async (_, e) => {
     asked.push((e as { prompt: string }).prompt)
-    return { value: (reply === undefined ? { isAnswered: false, reason: 'aborted' } : { isAnswered: true, text: reply }) as never }
+    const text = typeof reply === 'function' ? await reply() : reply
+    return { value: (text === undefined ? { isAnswered: false, reason: 'aborted' } : { isAnswered: true, text }) as never }
   })
   on('tool.call', (_, e) => {
     ids.push((e as { tool_use_id: string }).tool_use_id)
@@ -434,6 +435,20 @@ for (const surface of SURFACES) {
   })
 }
 
+test('compact: drawing the pane asks nothing the command start did not', async ($, on) => {
+  const { clock, asked } = setUp(on, ok, '0: count the TODOs under src')
+  paneIs(on, 'closed')
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+  await clock.settle()
+  expect(asked).toHaveLength(1)
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await clock.settle()
+  await pane.unmount()
+  expect(asked).toHaveLength(1)
+})
+
 // Compact, the default: the group stays one line, with what its Bash calls have to say under it.
 for (const surface of SURFACES) {
   test(`${surface}: compact: a group with a Bash call that deletes stays folded, the flag under its line`, async ($, on) => {
@@ -493,20 +508,41 @@ const result = (id: string) => ({
   props: { tool_use_id: id, tool: 'Bash', output: { stdout: '3\n', stderr: '', interrupted: false }, isErrored: false },
 }) as const
 
+// Where the pane stands, as `$.ui.panes()` answers: in front, a tab behind another pane, or closed.
+// The returned function moves it.
+type Where = 'front' | 'behind' | 'closed'
+const paneIs = (on: On, where: Where) => {
+  let now = where
+  on('ui.panes', () => ({
+    value: (now === 'closed' ? [] : [{ id: 'shell-lens', title: 'Bash', isShown: now === 'front', isFocused: false, isPlaced: true }]) as never,
+  }))
+  return (next: Where) => {
+    now = next
+  }
+}
+
 for (const surface of SURFACES) {
-  test(`${surface}: inline: a Bash row draws its card, with the flag, the summary and the output`, INLINE, async ($, on) => {
+  test(`${surface}: inline: a Bash row draws its card folded; a press opens it, Collapse folds it`, INLINE, async ($, on) => {
     const { clock, ids } = setUp(on, ok, '0: count the TODOs under src\n1: enter the folder')
+    paneIs(on, 'front')
     await $.session.start({ cwd: '/', surface, isInteractive: true })
     await $.tool.call({ tool: 'Bash', command: `rm -rf dist && ${TODOS}`, description: 'Clean, then count' })
     await clock.settle()
     const [id] = ids
     const row = await $.ui.mount({ ...toolRow(id!, `rm -rf dist && ${TODOS}`), surface })
+    // Folded: the header row alone, its warning in it.
     expect(await row.find({ type: 'Text', text: /^Clean, then count$/ })).toBeTruthy()
     expect(await row.find({ type: 'Text', text: /^▲ DELETE$/ })).toBeTruthy()
-    expect(await row.find({ type: 'Text', text: /^✦ count the TODOs under src$/ })).toBeTruthy()
-    expect(await row.find({ type: 'Text', text: /^Output · 1 line/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /✦/ })).toBeFalsy()
+    expect(await row.find({ type: 'Text', text: /^Output/ })).toBeFalsy()
+    expect(await row.find({ key: `fold-${id}` })).toBeFalsy()
     expect(scopes(await row.drawn())).toContain(`shell-lens:${id}`)
-    // Collapse folds it to its header, in the transcript only.
+    // Open: the summary, each line explained, the output.
+    await row.press({ key: `head-${id}` })
+    expect(await row.find({ type: 'Text', text: /^✦ count the TODOs under src$/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /^Output · 1 line/ })).toBeTruthy()
+    // Collapse folds it again, in the transcript only: the pane keeps its newest card open.
     await row.press({ key: `fold-${id}` })
     expect(await row.find({ type: 'Text', text: /^Output/ })).toBeFalsy()
     expect(await row.find({ type: 'Text', text: /^Clean, then count$/ })).toBeTruthy()
@@ -514,6 +550,180 @@ for (const surface of SURFACES) {
     const pane = await $.ui.mount({ ...PANE, surface })
     expect(await pane.find({ type: 'Text', text: /^Output · 1 line/ })).toBeTruthy()
     await pane.unmount()
+  })
+
+  test(`${surface}: inline, the pane hidden: Haiku is asked when a card is first opened, and only then`, INLINE, async ($, on) => {
+    const { clock, ids, asked } = setUp(on, ok, '0: count the TODOs under src\n1: enter the folder')
+    paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    await clock.settle()
+    expect(asked).toHaveLength(0)
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, TODOS), surface })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    expect(await row.find({ type: 'Text', text: /^✦ count the TODOs under src$/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+    // Folded and opened again, here or in the pane: no second request.
+    await row.press({ key: `fold-${id}` })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    await row.unmount()
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await pane.press({ key: `head-${id}` })
+    await pane.press({ key: `head-${id}` })
+    await clock.settle()
+    await pane.unmount()
+    expect(asked).toHaveLength(1)
+  })
+
+  test(`${surface}: inline, the pane hidden: a card opened in the pane asks Haiku`, INLINE, async ($, on) => {
+    const { clock, ids, asked } = setUp(on, ok, '0: count the TODOs under src\n1: enter the folder')
+    paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+    await clock.settle()
+    const [older] = ids
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await pane.press({ key: `head-${older}` })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    expect(await pane.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+    await pane.unmount()
+  })
+
+  test(`${surface}: inline: a pane shown after its newest command started asks Haiku for that open card`, INLINE, async ($, on) => {
+    const { clock, asked } = setUp(on, ok, '0: count the TODOs under src\n1: enter the folder')
+    const move = paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    await clock.settle()
+    expect(asked).toHaveLength(0)
+    // Minimized on the desktop app, the pane draws no card: nothing is asked.
+    const widget = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface })
+    await clock.settle()
+    await widget.unmount()
+    expect(asked).toHaveLength(0)
+    // A tab behind another pane: not read, nothing is asked.
+    move('behind')
+    const behind = await $.ui.mount({ ...PANE, surface })
+    await clock.settle()
+    await behind.unmount()
+    expect(asked).toHaveLength(0)
+    move('front')
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    expect(await pane.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+    await pane.unmount()
+    // Drawn again: no second request.
+    const again = await $.ui.mount({ ...PANE, surface })
+    await clock.settle()
+    await again.unmount()
+    expect(asked).toHaveLength(1)
+  })
+
+  test(`${surface}: inline: a press and a redraw at once send one request`, INLINE, async ($, on) => {
+    const { clock, ids, asked } = setUp(on, ok, '0: count the TODOs under src')
+    const move = paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    // Closed when the command started; in front by the time the card is pressed and the pane drawn,
+    // both before either request goes out.
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    move('front')
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, TODOS), surface })
+    await row.press({ key: `head-${id}` })
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    await pane.unmount()
+    await row.unmount()
+  })
+
+  test(`${surface}: inline, the pane shown: Haiku is asked when the command starts`, INLINE, async ($, on) => {
+    const { clock, ids, asked } = setUp(on, ok, '0: count the TODOs under src')
+    paneIs(on, 'front')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, TODOS), surface })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    expect(await row.find({ type: 'Text', text: /^✦ count the TODOs under src$/ })).toBeTruthy()
+    await row.unmount()
+  })
+
+  test(`${surface}: inline: while Haiku answers, the open card says so, the glossary's lines meanwhile`, INLINE, async ($, on) => {
+    let answer = (_: string) => {}
+    const { clock, ids } = setUp(on, ok, () => new Promise<string>(resolve => (answer = resolve)))
+    paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, TODOS), surface })
+    await row.press({ key: `head-${id}` })
+    await clock.advance(0)
+    expect(await row.find({ type: 'Text', text: /^✦ asking Haiku…$/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /^change folder$/ })).toBeTruthy()
+    answer('0: count the TODOs under src\n1: enter the folder')
+    await clock.settle()
+    expect(await row.find({ type: 'Text', text: /asking Haiku/ })).toBeFalsy()
+    expect(await row.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /^change folder$/ })).toBeFalsy()
+    await row.unmount()
+  })
+
+  test(`${surface}: inline: a simple command's card opens without asking Haiku`, INLINE, async ($, on) => {
+    const { clock, ids, asked } = setUp(on, ok, '0: list the files')
+    paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, 'ls'), surface })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    expect(asked).toHaveLength(0)
+    expect(await row.find({ type: 'Text', text: /asking Haiku/ })).toBeFalsy()
+    await row.unmount()
+  })
+
+  test(`${surface}: inline: a command from a resumed conversation is explained when its card opens`, INLINE, async ($, on) => {
+    const { clock, asked } = setUp(on, ok, '0: count the TODOs under src\n1: enter the folder')
+    paneIs(on, 'closed')
+    const call = {
+      id: 'old1', agentId: null, description: 'Count the TODOs', command: TODOS, startedAt: 500, endedAt: 600, status: 'ok',
+      exitCode: 0, stdout: '3\n', stderr: '', note: '', backgroundPath: null, ai: null,
+    }
+    // The kept history, as a resume brought it back: read and written here, so Haiku's lines
+    // patched into it are read back.
+    let kept: unknown = { shape: 'saved-1', value: { calls: [call], agents: {} } }
+    let version = 1
+    on('state.get', (_, e, next) => {
+      const { plugin, key } = e as { plugin: string; key: string }
+      return plugin === 'shell-lens' && key === 'saved' ? { value: { value: kept, version } as never } : next(e)
+    })
+    on('state.set', (_, e, next) => {
+      const w = e as { plugin: string; key: string; value: unknown }
+      if (w.plugin !== 'shell-lens' || w.key !== 'saved') return next(e)
+      kept = w.value
+      return { value: { isSet: true, version: ++version } as never }
+    })
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    const row = await $.ui.mount({ ...toolRow('old1', TODOS), surface })
+    await row.press({ key: 'head-old1' })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toMatch(/^The agent's own description: Count the TODOs$/m)
+    // The lines land on the kept copy, the only one a resumed call has.
+    expect(await row.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+    await row.unmount()
   })
 
   test(`${surface}: inline: the result block under a known Bash row is left to the card`, INLINE, async ($, on) => {
