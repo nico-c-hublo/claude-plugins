@@ -3,7 +3,7 @@
 // ($(...), backticks, ( ... ), bash -c '...', xargs CMD, find -exec CMD ;).
 // It never runs anything and never fails: what it cannot read stays one opaque word.
 
-import { describeParts, describeRedirect } from './glossary'
+import { REDIRECT, basename, describeParts, describeRedirect } from './glossary'
 
 // How a command is joined to the one before it.
 export type Joiner = 'first' | 'and' | 'or' | 'then' | 'pipe' | 'background'
@@ -170,7 +170,7 @@ export const tokenize = (src: string): Token[] => {
       tokens.push({ kind: 'op', op: '\n' })
       continue
     }
-    const redir = /^(\d*)(<<<|<<-?|>>|>&|<&|&>>|&>|>\||<>|>|<)/.exec(src.slice(i))
+    const redir = REDIRECT.exec(src.slice(i))
     if (redir) {
       i += redir[0].length
       if (redir[2]!.endsWith('&') && /^[\d-]/.test(src[i] ?? '')) {
@@ -423,8 +423,6 @@ const xargsCommandAt = (values: string[]): number => {
 }
 
 const quoteAll = (values: string[]) => values.map(v => (/^[\w@%+=:,./{}-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`)).join(' ')
-
-export const basename = (cmd: string) => cmd.slice(cmd.lastIndexOf('/') + 1)
 
 // The command laid out to read: each top-level command on its own line, pipes and && / ||
 // leading the line they join, nested groups indented. Heredoc bodies and quotes are kept as is.

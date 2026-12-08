@@ -1,5 +1,5 @@
 import { atom, memberOf, read, update } from 'claude-code'
-import type { CoreEngineInterface, Elements, Register, RenderChildren, StateDollar } from 'claude-code'
+import type { CoreEngineInterface, Elements, Register, RenderChildren, StateDollar, UiCopyArgs } from 'claude-code'
 
 import type { BashCall, CallStatus } from '../types'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
@@ -12,6 +12,8 @@ const TITLE = 'Bash'
 const KEEP_CALLS = 100
 const KEEP_OUTPUT = 64_000
 const SHOWN_CALLS = 40
+// The command breakdowns kept read: the calls kept, and as many Bash rows of the transcript.
+const PARSED_MAX = 2 * KEEP_CALLS
 const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
 // What is kept with the conversation: the calls the pane shows, each output's last characters, and
@@ -53,6 +55,47 @@ type CardContext = {
 const scope = (id: string) => `shell-lens:${id}`.slice(0, 64)
 
 const tail = (text: string, max = KEEP_OUTPUT) => (text.length > max ? text.slice(text.length - max) : text)
+
+// A list mapper that adds the id when it is missing and takes it out when it is there.
+const flip = (id: string) => (ids: string[]) => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
+
+// What a folded row and the desktop's minimized pane call a command: its description, else its first line.
+const titleOf = (call: BashCall) => call.description || call.command.split('\n')[0]!
+
+// What the transcript adds under a Bash row or a folded run: the ▲ warnings, then Haiku's summary,
+// dim; nothing when there is neither. A row's summary lights up under the pointer (`group`).
+const marks = (
+  { Box, Text }: Pick<Elements['terminal'], 'Box' | 'Text'>,
+  flags: string[],
+  summary: string,
+  group?: string,
+) =>
+  flags.length === 0 && summary === '' ? null : (
+    <Box paddingLeft={2} flexDirection="row" gap={1}>
+      {flags.length > 0 && (
+        <Text color="error" bold>
+          {flags.map(f => `▲ ${f}`).join(' ')}
+        </Text>
+      )}
+      {summary !== '' && (
+        <Text dimColor wrap="truncate-end" {...(group === undefined ? {} : { hover: { scope: group, dimColor: false } })}>
+          {`✦ ${summary}`}
+        </Text>
+      )}
+    </Box>
+  )
+
+// The card's buttons that leave the card, the same in the pane and in the transcript.
+type Ui = Pick<CoreEngineInterface, 'ui'>
+const copier = ($: Ui, surface: UiCopyArgs['surface']) => async (call: BashCall) => {
+  const copied = await $.ui.copy({ text: call.command, surface })
+  $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
+}
+// Puts the agent's transcript in the main view, as /tasks does; the pane then follows it.
+const agentOpener = ($: Ui) => async (agentId: string) => {
+  const shown = await $.ui.view({ agentId })
+  if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
+}
 
 const elapsed = (ms: number) => {
   const s = ms / 1000
@@ -134,9 +177,14 @@ const change = ($: StateDollar, fn: (list: BashCall[]) => BashCall[]): Promise<v
   return run
 }
 
+// The calls and the subagents' labels: the session's own, with those a resume or a fork brought back.
+const known = async ($: StateDollar) => {
+  const kept = await read($, saved)
+  return { calls: merge(kept.calls, await read($, calls)), labels: { ...kept.agents, ...(await read($, agents)) } }
+}
+
 // The call a transcript row stands for, as the pane keeps it; null once it is gone from the list.
-const callFor = async ($: StateDollar, id: string) =>
-  merge((await read($, saved)).calls, await read($, calls)).find(c => c.id === id) ?? null
+const callFor = async ($: StateDollar, id: string) => (await known($)).calls.find(c => c.id === id) ?? null
 
 // Whether the pane is drawn and in front: read again when a command starts and while one runs.
 const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
@@ -149,18 +197,23 @@ export const register: Register = (on, options) => {
   const explainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
   const transcriptMode = options.transcript === 'unfold' || options.transcript === 'inline' ? options.transcript : 'compact'
-  // What each background output file held at the last poll.
+  // What each background output file held at the last poll, for the calls still polled.
   const seen = new Map<string, string>()
   // Each call's breakdown, read once rather than on every redraw of the pane (a tick a second
-  // while something runs). It starts over on a reload, as the module's variables do.
+  // while something runs) or of the transcript's Bash rows. The least recently read go past
+  // PARSED_MAX. It starts over on a reload, as the module's variables do.
   const parsed = new Map<string, { command: string; steps: Step[]; rows: Row[] | null; danger: string | null }>()
   const analysis = (id: string, command: string) => {
-    const known = parsed.get(id)
-    if (known && known.command === command) return known
-    const steps = explainScript(command)
-    const fresh = { command, steps, rows: annotate(command), danger: danger(steps) }
-    parsed.set(id, fresh)
-    return fresh
+    let entry = parsed.get(id)
+    parsed.delete(id)
+    if (!entry || entry.command !== command) {
+      const steps = explainScript(command)
+      entry = { command, steps, rows: annotate(command), danger: danger(steps) }
+    }
+    // Set again, so the map's order is the order last read: its first key is the least recent.
+    parsed.set(id, entry)
+    if (parsed.size > PARSED_MAX) parsed.delete(parsed.keys().next().value!)
+    return entry
   }
 
   // Where relative paths in the output are read from.
@@ -189,10 +242,12 @@ export const register: Register = (on, options) => {
     $.clock.every(POLL_MS, () => {
       void (async () => {
         const now = await $.clock.now()
-        const list = await read($, calls)
-        for (const call of list) {
-          if (call.status !== 'background' || !call.backgroundPath || now - call.startedAt > POLL_FOR_MS) continue
-          const text = await $.fs.read(call.backgroundPath).catch(() => null)
+        const polled = (await read($, calls)).filter(
+          c => c.status === 'background' && c.backgroundPath && now - c.startedAt <= POLL_FOR_MS,
+        )
+        for (const id of seen.keys()) if (!polled.some(c => c.id === id)) seen.delete(id)
+        for (const call of polled) {
+          const text = await $.fs.read(call.backgroundPath!).catch(() => null)
           if (text === null || text === seen.get(call.id)) continue
           seen.set(call.id, text)
           await change($, patching(call.id, () => ({ stdout: tail(text), endedAt: now })))
@@ -235,8 +290,9 @@ export const register: Register = (on, options) => {
     // Inline: the call's card in place of the row and its output, as the pane draws it, open by
     // default and folded to its header with Collapse. A call gone from the list keeps the row.
     if (transcriptMode === 'inline') {
-      const call = await callFor($, e.props.tool_use_id)
-      if (call !== null) {
+      const { calls: all, labels } = await known($)
+      const call = all.find(c => c.id === e.props.tool_use_id)
+      if (call !== undefined) {
         if (call.status === 'running') await read($, tick)
         const folded = await read($, inlineFolded)
         const summary = await read($, memberOf(summaries, e))
@@ -245,27 +301,22 @@ export const register: Register = (on, options) => {
           width: Math.max(40, (e.viewport?.columns ?? 100) - 2),
           isFullWindow: false,
           viewAgent: null,
-          labels: { ...(await read($, saved)).agents, ...(await read($, agents)) },
+          labels,
           now: await $.clock.now(),
           fullIds: await read($, full),
           isOpen: c => !folded.includes(c.id),
           keys: () => ({}),
-          toggle: id => update($, inlineFolded, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])),
-          toggleFull: id => update($, full, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])),
-          copy: async c => {
-            const copied = await $.ui.copy({ text: c.command, surface: e.surface })
-            $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
-          },
-          openAgent: async agentId => {
-            const shown = await $.ui.view({ agentId })
-            if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
-          },
+          toggle: id => update($, inlineFolded, flip(id)),
+          toggleFull: id => update($, full, flip(id)),
+          copy: copier($, e.surface),
+          openAgent: agentOpener($),
           summaryOf: () => summary,
         })
         return card(call)
       }
     }
-    const { Box, Text } = $.ui.resolve(e)
+    const els = $.ui.resolve(e)
+    const { Box } = els
     const row = await next(e)
     const command = (e.props.input as { command?: unknown } | undefined)?.command
     const flag = typeof command === 'string' ? analysis(e.props.tool_use_id, command).danger : null
@@ -274,20 +325,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column" hover={{ scope: group }}>
         {row}
-        {(flag !== null || summary !== '') && (
-          <Box paddingLeft={2} flexDirection="row" gap={1}>
-            {flag !== null && (
-              <Text color="error" bold>
-                {`▲ ${flag}`}
-              </Text>
-            )}
-            {summary !== '' && (
-              <Text dimColor wrap="truncate-end" hover={{ scope: group, dimColor: false }}>
-                {`✦ ${summary}`}
-              </Text>
-            )}
-          </Box>
-        )}
+        {marks(els, flag === null ? [] : [flag], summary, group)}
       </Box>
     )
   }).catch(($, e, next) => next(e))
@@ -356,24 +394,14 @@ export const register: Register = (on, options) => {
     }
     if (flags.length === 0 && summary === '') return next(e)
     if (transcriptMode === 'unfold') return next({ ...e, props: { ...e.props, isExpanded: true } })
-    const { Box, Text } = $.ui.resolve(e)
+    const els = $.ui.resolve(e)
+    const { Box } = els
     const line = await next(e)
     const hover = lastId === null ? {} : { hover: { scope: scope(lastId) } }
     return (
       <Box flexDirection="column" {...hover}>
         {line}
-        <Box paddingLeft={2} flexDirection="row" gap={1}>
-          {flags.length > 0 && (
-            <Text color="error" bold>
-              {flags.map(f => `▲ ${f}`).join(' ')}
-            </Text>
-          )}
-          {summary !== '' && (
-            <Text dimColor wrap="truncate-end">
-              {`✦ ${summary}`}
-            </Text>
-          )}
-        </Box>
+        {marks(els, flags, summary)}
       </Box>
     )
   }).catch(($, e, next) => next(e))
@@ -406,7 +434,7 @@ export const register: Register = (on, options) => {
       await change($, list => [...list, call].slice(-KEEP_CALLS))
       await checkPane($).catch(() => undefined)
       if (explainMode !== 'off') {
-        const steps = explainScript(e.command)
+        const { steps } = analysis(id, e.command)
         const isComplex = countSteps(steps) >= 3 || steps.some(s => s.nested.length > 0) || e.command.length > 160
         if (explainMode === 'always' || isComplex) {
           // After the hook, so the command never waits on the model.
@@ -617,7 +645,7 @@ export const register: Register = (on, options) => {
     // One row, shared by the open and the folded card: status, time, who, what, and what went wrong.
     const header = (call: BashCall) => {
       const time = elapsed((call.endedAt ?? now) - call.startedAt)
-      const title = call.description || call.command.split('\n')[0]!
+      const title = titleOf(call)
       // Only a subagent's command is tagged: Claude's own are the default. The type alone here,
       // its task in the open card.
       const agentType = call.agentId ? (labels[call.agentId] ?? 'subagent').split(': ')[0]! : null
@@ -806,11 +834,9 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Code, Link, Progress } = $.ui.resolve(e)
-    const kept = await read($, saved)
-    const all = merge(kept.calls, await read($, calls))
+    const { calls: all, labels } = await known($)
     const flipped = await read($, toggled)
     const fullIds = await read($, full)
-    const labels = { ...kept.agents, ...(await read($, agents)) }
     await read($, tick)
     const now = await $.clock.now()
     const width = Math.max(20, e.props.bodyColumns)
@@ -827,21 +853,6 @@ export const register: Register = (on, options) => {
     // "c: Copy command", so the keys show; the other open cards keep plain buttons.
     const keyed = list.find(isOpen)?.id
     const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})
-    const copy = async (call: BashCall) => {
-      const copied = await $.ui.copy({ text: call.command, surface: e.surface })
-      $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
-    }
-    const shownIds = new Set(all.map(c => c.id))
-    for (const id of parsed.keys()) if (!shownIds.has(id)) parsed.delete(id)
-
-    const toggle = (id: string) => update($, toggled, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
-    const toggleFull = (id: string) => update($, full, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
-
-    // Puts the agent's transcript in the main view, as /tasks does; the pane then follows it.
-    const openAgent = async (agentId: string) => {
-      const shown = await $.ui.view({ agentId })
-      if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
-    }
     const { card } = cards({
       els: { Box, Text, Button, Code, Link, Progress },
       width,
@@ -852,10 +863,10 @@ export const register: Register = (on, options) => {
       fullIds,
       isOpen,
       keys,
-      toggle,
-      toggleFull,
-      copy,
-      openAgent,
+      toggle: id => update($, toggled, flip(id)),
+      toggleFull: id => update($, full, flip(id)),
+      copy: copier($, e.surface),
+      openAgent: agentOpener($),
     })
 
     const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
@@ -882,7 +893,7 @@ export const register: Register = (on, options) => {
                 <Text dimColor>{elapsed((last.endedAt ?? now) - last.startedAt)}</Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
-                <Text wrap="truncate-end">{last.description || last.command.split('\n')[0]!}</Text>
+                <Text wrap="truncate-end">{titleOf(last)}</Text>
               </Box>
             </Box>
           )}

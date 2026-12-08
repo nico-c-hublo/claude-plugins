@@ -172,10 +172,16 @@ G.pnpm!.sub!.nx = G.nx!
 G.pnpm!.sub!.exec = { what: 'run a local binary', sub: { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma! } }
 G.npx!.sub = { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma!, jest: G.jest! }
 
+// A command's name without its folder: /usr/bin/rm -> rm.
+export const basename = (cmd: string) => cmd.slice(cmd.lastIndexOf('/') + 1)
+
+// A redirection's stream number, then its operator: 2>, >>, <<-, &>, >&, <<< and the rest.
+export const REDIRECT = /^(\d*)(<<<|<<-?|>>|>&|<&|&>>|&>|>\||<>|>|<)/
+
 // Explains a simple command from its unquoted words: what it is and its sub-commands, then each
 // flag it knows, explained ("-r: in folders, recursively").
 export const describeParts = (values: string[]): { what: string; flags: string[] } => {
-  const name = values[0]!.slice(values[0]!.lastIndexOf('/') + 1)
+  const name = basename(values[0]!)
   const found = G[name]
   if (!found) {
     if (name.startsWith('./') || values[0]!.includes('/')) return { what: `run the program ${name}`, flags: [] }
@@ -204,12 +210,6 @@ export const describeParts = (values: string[]): { what: string; flags: string[]
   return { what: label, flags: [...new Set(flagsSeen.flatMap(f => explainFlag(f, flagTable)))] }
 }
 
-// The same on one line: what it is, then its flags in brackets.
-export const describeSimple = (values: string[]): string => {
-  const { what, flags } = describeParts(values)
-  return flags.length > 0 ? `${what} (${flags.join('; ')})` : what
-}
-
 const explainFlag = (flag: string, table: Record<string, string>): string[] => {
   const [key, val] = flag.includes('=') ? [flag.slice(0, flag.indexOf('=')), flag.slice(flag.indexOf('=') + 1)] : [flag, undefined]
   if (table[key]) return [`${key}: ${table[key]}${val ? ` ${val}` : ''}`]
@@ -223,8 +223,10 @@ const explainFlag = (flag: string, table: Record<string, string>): string[] => {
   return []
 }
 
+const REDIRECT_TARGET = new RegExp(`${REDIRECT.source}(.*)$`)
+
 export const describeRedirect = (r: string): string => {
-  const m = /^(\d*)(<<<|<<-?|>>|>&|<&|&>>|&>|>\||<>|>|<)(.*)$/.exec(r)
+  const m = REDIRECT_TARGET.exec(r)
   if (!m) return r
   const [, fd, op, target] = m
   const t = target!.replace(/^['"]|['"]$/g, '')
