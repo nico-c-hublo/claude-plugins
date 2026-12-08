@@ -2,6 +2,8 @@
 
 A live pane beside the transcript that shows every shell command Claude and its subagents run, laid out so you can follow along.
 
+![shell-lens: the pane beside the transcript, a delete flagged, a subagent's commands, and inline mode](https://raw.githubusercontent.com/nico-c-hublo/claude-plugins/main/demos/shell-lens/shell-lens.gif)
+
 For each command, newest first:
 
 - **What it is for**: the agent's own description, which subagent ran it (`⑂` with its type, and its task once open; Claude's own commands carry no tag), how long it took, and its exit code.
@@ -42,9 +44,21 @@ The Haiku explanation sends the command text and its description to the model yo
 
 ## Install
 
+At the prompt of a terminal session:
+
 ```
 /plugin install shell-lens --marketplace nico-c-hublo/claude-plugins
 ```
+
+Answer `y` to add the marketplace, then pick a scope (user scope loads it in every session).
+
+From a shell:
+
+```
+claude plugin install shell-lens --marketplace nico-c-hublo/claude-plugins
+```
+
+In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `nico-c-hublo/claude-plugins`, then Add plugin.
 
 ## Develop
 
