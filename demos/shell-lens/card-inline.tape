@@ -7,7 +7,7 @@ Set Height 900
 Set Padding 24
 Set WindowBar Colorful
 Hide
-Type "./card.sh 'Or right in the transcript' 'Each command drawn as its card, in place of its row.' ''" Enter
+Type "./card.sh 'Or right in the transcript' 'Each command drawn as its card, in place of its row. Press it to open.' ''" Enter
 Sleep 1s
 Show
 Sleep 3.5s

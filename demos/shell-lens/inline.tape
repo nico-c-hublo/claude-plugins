@@ -29,11 +29,27 @@ Sleep 600ms
 Enter
 Sleep 2s
 Hide
-Wait+Screen@180s /✦/
-Sleep 15s
+Wait+Screen@180s /done [0-9]+:[0-9]+/
+Sleep 2s
+Show
+Sleep 3s
+Screenshot out/4-inline.png
+
+# The card is folded to its header row, on the line under the prompt (row 8). VHS has no
+# mouse command, so the click is typed as the terminal's SGR mouse report: press, then release.
+Alt+[
+Type@0ms "<0;20;8M"
+Alt+[
+Type@0ms "<0;20;8m"
+Sleep 1.5s
+Hide
+# With the pane hidden, Haiku is asked when the card opens: its summary starts with a capital,
+# the "✦ asking Haiku…" line it replaces does not.
+Wait+Screen@60s /✦ [A-Z]/
+Sleep 1s
 Show
 Sleep 6s
-Screenshot out/4-inline.png
+Screenshot out/5-opened.png
 
 Type "H"
 Ctrl+L
@@ -46,7 +62,7 @@ Wait+Screen@120s /\[ Copy \]/
 Sleep 4s
 Show
 Sleep 5s
-Screenshot out/5-copy.png
+Screenshot out/6-copy.png
 
 Hide
 Ctrl+C
