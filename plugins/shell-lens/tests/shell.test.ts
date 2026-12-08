@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { annotate, breakLine, countSteps, danger, details, explainScript, pretty } from '../hooks/shell'
 import { plain, render } from '../hooks/screen'
 import { MAX_LINES, parse, prompt } from '../hooks/explain'
-import { worse } from '../hooks/glossary'
+import { worstDanger } from '../hooks/glossary'
 
 // The breakdown: commands split where the shell splits them, joined as the shell joins them.
 
@@ -94,7 +94,7 @@ test('256 and true colours, bold and links', async () => {
   expect(line![2]!.fg).toBe('#0080ff')
 })
 
-test('danger names the first destructive word, nested steps included', async () => {
+test('danger names the first destructive step, nested steps included', async () => {
   expect(danger(explainScript('rm -rf dist'))).toBe('DELETE')
   expect(danger(explainScript('git push --force origin main'))).toBe('FORCE')
   expect(danger(explainScript('find . -name "*.tmp" -exec rm {} \;'))).toBe('DELETE')
@@ -116,11 +116,11 @@ test('danger comes from the glossary entry, never from the words of the command'
 })
 
 test('when a step has several dangers, a fixed order picks one', async () => {
-  expect(worse('force', 'delete')).toBe('delete')
-  expect(worse('delete', 'force')).toBe('delete')
-  expect(worse('merge', 'rewrite')).toBe('rewrite')
-  expect(worse(null, 'merge')).toBe('merge')
-  expect(worse(null, null)).toBeNull()
+  expect(worstDanger('force', 'delete')).toBe('delete')
+  expect(worstDanger('delete', 'force')).toBe('delete')
+  expect(worstDanger('merge', 'rewrite')).toBe('rewrite')
+  expect(worstDanger(null, 'merge')).toBe('merge')
+  expect(worstDanger(null, null)).toBeNull()
 })
 
 // Each line of the laid-out command beside the step it runs.

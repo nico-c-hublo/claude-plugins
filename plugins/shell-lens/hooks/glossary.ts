@@ -1,19 +1,22 @@
 // Plain-word explanations of the commands and flags agents run most. A command it does not know
 // is named, not guessed at; the model explanation (when on) covers the rest.
 
-// What a destructive command or flag does, for the ▲ warning. A command or flag is destructive
-// because its entry says so, never because of how its text is written.
-export type Danger = 'delete' | 'force' | 'rewrite' | 'discard' | 'merge'
+// What a destructive command or flag does, for the ▲ warning, gravest first. A command or flag is
+// destructive because its entry says so, never because of how its text is written.
+const DANGERS = ['delete', 'discard', 'rewrite', 'force', 'merge'] as const
+export type Danger = (typeof DANGERS)[number]
 
-// When one command has several dangers, the first of this order wins.
-const DANGERS: Danger[] = ['delete', 'discard', 'rewrite', 'force', 'merge']
-
-export const worse = (a: Danger | null, b: Danger | null): Danger | null =>
+// The graver of two dangers, by the order above: what one step shows when its command,
+// sub-commands and flags have several. (Across steps, the first destructive step wins.)
+export const worstDanger = (a: Danger | null, b: Danger | null): Danger | null =>
   a === null ? b : b === null ? a : DANGERS.indexOf(a) <= DANGERS.indexOf(b) ? a : b
 
 // A flag's explanation, or its explanation and danger when it is destructive.
 type Flag = string | { what: string; danger: Danger }
 type Entry = { what: string; danger?: Danger; flags?: Record<string, Flag>; sub?: Record<string, Entry> }
+
+// What a simple command does, from the glossary: the line beside its code.
+export type Parts = { what: string; flags: string[]; danger: Danger | null }
 
 const flagWhat = (f: Flag): string => (typeof f === 'string' ? f : f.what)
 const flagDanger = (f: Flag): Danger | null => (typeof f === 'string' ? null : f.danger)
@@ -194,9 +197,9 @@ export const basename = (cmd: string) => cmd.slice(cmd.lastIndexOf('/') + 1)
 export const REDIRECT = /^(\d*)(<<<|<<-?|>>|>&|<&|&>>|&>|>\||<>|>|<)/
 
 // Explains a simple command from its unquoted words: what it is and its sub-commands, then each
-// flag it knows, explained ("-r: in folders, recursively"), and the danger of the (sub-)command
-// and of the flags it matched.
-export const describeParts = (values: string[]): { what: string; flags: string[]; danger: Danger | null } => {
+// flag it knows, explained ("-r: in folders, recursively"), and the gravest danger of the command,
+// the sub-commands and the flags it matched.
+export const describeParts = (values: string[]): Parts => {
   const name = basename(values[0]!)
   const found = G[name]
   if (!found) {
@@ -205,6 +208,7 @@ export const describeParts = (values: string[]): { what: string; flags: string[]
   }
   let entry: Entry = found
   let label = entry.what
+  let pathDanger = entry.danger ?? null
   const flagsSeen: string[] = []
   let flagTable: Record<string, Flag> = { ...entry.flags }
   // Walk sub-commands (git stash pop), skipping the parent's flags and their values.
@@ -219,6 +223,7 @@ export const describeParts = (values: string[]): { what: string; flags: string[]
     const sub: Entry | undefined = entry.sub?.[v]
     if (!sub) break
     entry = sub
+    pathDanger = worstDanger(pathDanger, sub.danger ?? null)
     label = `${name} ${values.slice(1, i + 1).filter(x => !x.startsWith('-')).join(' ')}: ${sub.what}`
     flagTable = { ...flagTable, ...sub.flags }
   }
@@ -227,7 +232,7 @@ export const describeParts = (values: string[]): { what: string; flags: string[]
   return {
     what: label,
     flags: [...new Set(known.map(k => k.text))],
-    danger: known.reduce((d, k) => worse(d, k.danger), entry.danger ?? null),
+    danger: known.reduce((d, k) => worstDanger(d, k.danger), pathDanger),
   }
 }
 

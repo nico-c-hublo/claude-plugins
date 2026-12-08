@@ -3,6 +3,7 @@ import type { CoreEngineInterface, Elements, Register, RenderChildren, StateDoll
 
 import type { BashCall, CallStatus } from '../types'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
+import type { Danger } from './glossary'
 import { linkPaths } from './paths'
 import { render, type Line } from './screen'
 import { annotate, breakLine, countSteps, danger, details, explainScript, pretty, type Joiner, type Row, type Step } from './shell'
@@ -72,7 +73,7 @@ const titleOf = (call: BashCall) => call.description || call.command.split('\n')
 // dim; nothing when there is neither. A row's summary lights up under the pointer (`group`).
 const marks = (
   { Box, Text }: Pick<Elements['terminal'], 'Box' | 'Text'>,
-  flags: string[],
+  flags: Uppercase<Danger>[],
   summary: string,
   group?: string,
 ) =>
@@ -265,7 +266,7 @@ export const register: Register = (on, options) => {
   // Each call's breakdown, read once rather than on every redraw of the pane (a tick a second
   // while something runs) or of the transcript's Bash rows. The least recently read go past
   // PARSED_MAX. It starts over on a reload, as the module's variables do.
-  const parsed = new Map<string, { command: string; steps: Step[]; rows: Row[] | null; danger: string | null }>()
+  const parsed = new Map<string, { command: string; steps: Step[]; rows: Row[] | null; danger: Uppercase<Danger> | null }>()
   const analysis = (id: string, command: string) => {
     let entry = parsed.get(id)
     parsed.delete(id)
@@ -453,7 +454,7 @@ export const register: Register = (on, options) => {
           return next({ ...e, props: { ...e.props, isExpanded: true } })
       return next(e)
     }
-    const flags: string[] = []
+    const flags: Uppercase<Danger>[] = []
     let summary = ''
     let lastId: string | null = null
     for (const c of e.props.calls) {

@@ -3,7 +3,7 @@
 // ($(...), backticks, ( ... ), bash -c '...', xargs CMD, find -exec CMD ;).
 // It never runs anything and never fails: what it cannot read stays one opaque word.
 
-import { REDIRECT, basename, describeParts, describeRedirect, type Danger } from './glossary'
+import { REDIRECT, basename, describeParts, describeRedirect, type Danger, type Parts } from './glossary'
 
 // How a command is joined to the one before it.
 export type Joiner = 'first' | 'and' | 'or' | 'then' | 'pipe' | 'background'
@@ -362,23 +362,21 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
   while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]!.raw)) assigns.push(words[k++]!.raw.split('=')[0]!)
   for (const w of words) for (const s of w.subs) nested.push(...explainScript(s, depth + 1).map(markSub))
 
-  let what: string
-  let flags: string[] = []
-  let stepDanger: Danger | null = null
+  // What the command does, its flags and its danger, replaced together where a wrapper hands the
+  // real command to a nested step.
+  let parts: Parts
   const values = words.slice(k).map(w => w.value)
   if (values.length === 0) {
-    what = assigns.length > 0 ? `set ${assigns.map(a => `$${a}`).join(', ')}` : 'redirect only'
+    parts = { what: assigns.length > 0 ? `set ${assigns.map(a => `$${a}`).join(', ')}` : 'redirect only', flags: [], danger: null }
   } else {
-    ;({ what, flags, danger: stepDanger } = describeParts(values))
+    parts = describeParts(values)
     const name = basename(values[0]!)
     const wrap = WRAPPERS[name]
     if (wrap) {
       const at = wrap.skip(values.slice(1))
       if (at >= 0) {
         const inner = values.slice(1 + at)
-        what = `run the command below ${wrap.explain}`
-        flags = []
-        stepDanger = null
+        parts = { what: `run the command below ${wrap.explain}`, flags: [], danger: null }
         nested.unshift(...explainScript(quoteAll(inner), depth + 1))
       }
     } else if (SHELLS.has(name)) {
@@ -386,15 +384,13 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
       const lc = values.findIndex(v => /^-[a-z]*c[a-z]*$/.test(v) && v !== '-c')
       const at = c >= 0 ? c : lc
       if (at >= 0 && values[at + 1] !== undefined) {
-        what = `run a ${name} script given inline`
-        flags = []
-        stepDanger = null
+        parts = { what: `run a ${name} script given inline`, flags: [], danger: null }
         nested.unshift(...explainScript(values[at + 1]!, depth + 1))
       }
     } else if (name === 'xargs') {
       const at = xargsCommandAt(values)
       if (at > 0) {
-        what = `${what}: run the command below once per input line/batch, with the input as its arguments`
+        parts = { ...parts, what: `${parts.what}: run the command below once per input line/batch, with the input as its arguments` }
         nested.unshift(...explainScript(quoteAll(values.slice(at)), depth + 1))
       }
     } else if (name === 'find') {
@@ -413,8 +409,8 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
   }
   if (assigns.length > 0 && values.length > 0) notes.unshift(`with ${assigns.map(a => `$${a}`).join(', ')} set for this command`)
 
-  what = [...pre, what].join(' ')
-  return { depth, joiner, text, what, flags, explain: explainOf(what, flags), notes, danger: stepDanger, nested }
+  const what = [...pre, parts.what].join(' ')
+  return { depth, joiner, text, what, flags: parts.flags, explain: explainOf(what, parts.flags), notes, danger: parts.danger, nested }
 }
 
 const markSub = (s: Step): Step =>
@@ -546,9 +542,9 @@ export const countSteps = (steps: Step[]): number => steps.reduce((n, s) => n + 
 
 // The danger of the first destructive step, nested ones included, as the word a folded row
 // flags (DELETE). Null when the command deletes, forces, rewrites, discards or merges nothing.
-export const danger = (steps: Step[]): string | null => {
+export const danger = (steps: Step[]): Uppercase<Danger> | null => {
   for (const s of steps) {
-    const found = s.danger?.toUpperCase() ?? danger(s.nested)
+    const found = (s.danger?.toUpperCase() as Uppercase<Danger> | undefined) ?? danger(s.nested)
     if (found) return found
   }
   return null
