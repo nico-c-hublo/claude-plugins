@@ -44,9 +44,21 @@ The Haiku explanation sends the command text and its description to the model yo
 
 ## Install
 
+At the prompt of a terminal session:
+
 ```
 /plugin install shell-lens --marketplace nico-c-hublo/claude-plugins
 ```
+
+Answer `y` to add the marketplace, then pick a scope (user scope loads it in every session).
+
+From a shell:
+
+```
+claude plugin install shell-lens --marketplace nico-c-hublo/claude-plugins
+```
+
+In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `nico-c-hublo/claude-plugins`, then Add plugin.
 
 ## Develop
 
