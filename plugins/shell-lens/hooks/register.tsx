@@ -23,7 +23,8 @@ const POLL_FOR_MS = 30 * 60_000
 const SAVED_OUTPUT = 2_000
 const SAVED_SIZE = 90_000
 
-// Change the tag when BashCall's fields change: a reload then starts from an empty list.
+// Change the tag when BashCall's fields change: a reload then starts from an empty list. A value
+// added to a field's type needs no new tag: what the older code wrote still reads the same.
 const calls = atom({ plugin: 'shell-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
 const toggled = atom({ plugin: 'shell-lens', key: 'toggled' } as const, [])
 const full = atom({ plugin: 'shell-lens', key: 'full' } as const, [])
@@ -124,8 +125,18 @@ const elapsed = (ms: number) => {
   return `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, '0')}s`
 }
 
-const ICON: Record<CallStatus, string> = { running: '◐', ok: '✓', error: '✗', denied: '⊘', background: '↻' }
-const TONE: Record<CallStatus, string> = { running: 'warning', ok: 'success', error: 'error', denied: 'inactive', background: 'suggestion' }
+const ICON: Record<CallStatus, string> = { running: '◐', ok: '✓', error: '✗', denied: '⊘', background: '↻', unknown: '?' }
+const TONE: Record<CallStatus, string> = {
+  running: 'warning',
+  ok: 'success',
+  error: 'error',
+  denied: 'inactive',
+  background: 'suggestion',
+  unknown: 'inactive',
+}
+
+// How long a call took, or has run so far; a call whose end is unknown has no time to show.
+const timeOf = (call: BashCall, now: number) => (call.status === 'unknown' ? '—' : elapsed((call.endedAt ?? now) - call.startedAt))
 
 // Beside the code, a joiner is said only where its operator does not speak for itself.
 const LEAD: Partial<Record<Joiner, string>> = { or: 'if that failed: ', background: 'in the background, at once: ' }
@@ -151,15 +162,16 @@ const JOIN_TEXT: Record<Joiner, string> = {
 }
 
 // The saved calls this session has not run, with the session's own: a resume or a fork brings the
-// saved ones back. One that was running when the conversation closed has no result to show; one in
-// the background keeps the output it had printed.
+// saved ones back. One that was running when the conversation closed has no result to show, and
+// may have succeeded as well as failed: it is neither. One in the background keeps the output it had
+// printed.
 const merge = (kept: BashCall[], live: BashCall[]): BashCall[] => {
   const ids = new Set(live.map(c => c.id))
   const restored = kept
     .filter(c => !ids.has(c.id))
     .map(c =>
       c.status === 'running'
-        ? { ...c, status: 'error' as const, endedAt: c.startedAt, note: 'Its result was not kept: the conversation closed while it ran.' }
+        ? { ...c, status: 'unknown' as const, note: 'Its result was not kept: the conversation closed while it ran.' }
         : c,
     )
   return [...restored, ...live].sort((a, b) => a.startedAt - b.startedAt)
@@ -700,7 +712,7 @@ export const register: Register = (on, options) => {
 
     // One row, shared by the open and the folded card: status, time, who, what, and what went wrong.
     const header = (call: BashCall) => {
-      const time = elapsed((call.endedAt ?? now) - call.startedAt)
+      const time = timeOf(call, now)
       const title = titleOf(call)
       // Only a subagent's command is tagged: Claude's own are the default. The type alone here,
       // its task in the open card.
@@ -875,7 +887,13 @@ export const register: Register = (on, options) => {
               {haiku(call.command, call.ai)}
             </Box>
           )}
-          {call.note !== '' && <Text color={call.status === 'denied' ? 'error' : 'warning'}>{call.note}</Text>}
+          {/* The deny reason in red, a missing result dim, an interruption or a timeout in yellow. */}
+          {call.note !== '' &&
+            (call.status === 'unknown' ? (
+              <Text dimColor>{call.note}</Text>
+            ) : (
+              <Text color={call.status === 'denied' ? 'error' : 'warning'}>{call.note}</Text>
+            ))}
           {output(call)}
           <Box gap={2} marginTop={1}>
             <Button key={`copy-${call.id}`} label="Copy command" variant="primary" {...keys(call, 'c')} onPress={() => copy(call)} />
@@ -963,7 +981,7 @@ export const register: Register = (on, options) => {
                 {ICON[last.status]}
               </Text>
               <Box flexShrink={0}>
-                <Text dimColor>{elapsed((last.endedAt ?? now) - last.startedAt)}</Text>
+                <Text dimColor>{timeOf(last, now)}</Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
                 <Text wrap="truncate-end">{titleOf(last)}</Text>

@@ -1,6 +1,7 @@
 // What shell-lens keeps for the session in $.state.
 
-export type CallStatus = 'running' | 'ok' | 'error' | 'denied' | 'background'
+// unknown: it was running when the conversation closed, and a resume or a fork has no result for it.
+export type CallStatus = 'running' | 'ok' | 'error' | 'denied' | 'background' | 'unknown'
 
 // One Bash call, from the moment it is asked for to its result.
 export type BashCall = {
