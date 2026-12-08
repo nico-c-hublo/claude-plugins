@@ -4,7 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p readme
-crop() { ffmpeg -v error -y -i "out/$1" -vf "crop=$3" "readme/$2"; }
+# A still whose scene was never recorded (options.tape is not in the video) leaves its illustration as it is.
+crop() {
+  [ -f "out/$1" ] || { echo "skipping readme/$2: no out/$1 (record its scene first)" >&2; return 0; }
+  ffmpeg -v error -y -i "out/$1" -vf "crop=$3" "readme/$2"
+}
 crop 1-explained.png explain-complex.png      674:456:886:104
 crop 8-off.png       explain-off.png          674:360:886:104
 crop 2-delete.png    transcript-compact.png   850:555:30:155
