@@ -21,6 +21,20 @@ type Entry = { what: string; danger?: Danger | ((args: string[]) => Danger | nul
 const has = (args: string[], ...flags: string[]): boolean =>
   args.some(a => flags.includes(a.split('=')[0]!) || flags.some(f => /^-[A-Za-z]$/.test(f) && /^-[A-Za-z]{2,}$/.test(a) && a.includes(f[1]!)))
 
+// Where writing over a file loses nothing worth a warning: a stream (/dev/null, /dev/stderr; not a
+// disk such as /dev/sda), or a temp folder agents write scratch output to, unless .. climbs out.
+const STREAM = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/
+const TEMP = /^(\/(private\/)?tmp\/|\/(private\/)?var\/folders\/|\$\{?TMPDIR\b)/
+const harmless = (path: string): boolean => STREAM.test(path) || (TEMP.test(path) && !/(^|\/)\.\.(\/|$)/.test(path))
+
+// The sizes truncate is given: -s N, -sN, -cs N, --size=N, --size N.
+const sizesOf = (args: string[]): string[] =>
+  args.flatMap((a, i) => {
+    const m = /^--size=(.*)$/.exec(a) ?? /^-[a-rt-zA-Z]*s(.+)$/.exec(a)
+    if (m) return [m[1]!]
+    return (a === '--size' || /^-[a-rt-zA-Z]*s$/.test(a)) && args[i + 1] !== undefined ? [args[i + 1]!] : []
+  })
+
 // What a simple command does, from the glossary: the line beside its code.
 export type Parts = { what: string; flags: string[]; danger: Danger | null }
 
@@ -52,14 +66,19 @@ const G: Record<string, Entry> = {
   wc: { what: 'count', flags: { '-l': 'lines', '-w': 'words', '-c': 'bytes', '-m': 'characters' } },
   cut: { what: 'cut columns out of lines', flags: { '-d': 'separator', '-f': 'fields', '-c': 'characters' } },
   tr: { what: 'translate characters', flags: { '-d': 'delete them', '-s': 'squeeze repeats' } },
-  tee: { what: 'copy input to a file and to output', flags: { '-a': 'append' } },
+  tee: {
+    what: 'copy input to a file and to output',
+    // Without -a, tee writes over its files, as > does.
+    danger: args => (!has(args, '-a', '--append') && args.some(a => !a.startsWith('-') && !harmless(a)) ? 'rewrite' : null),
+    flags: { '-a': 'append', '--append': 'append' },
+  },
   truncate: {
     what: 'set the size of files',
-    // -s 0, -s0, --size=0, --size 0: the content is gone.
-    danger: args => (args.some((a, i) => /^(-s|--size=?)0$/.test(a) || (/^(-s|--size)$/.test(a) && args[i + 1] === '0')) ? 'discard' : null),
+    // To zero (0, 0K, 0MiB) or smaller (-1G, <1M, /2): content is cut.
+    danger: args => (sizesOf(args).some(v => /^(0+([KMGTPEZY](i?B)?|B)?|[-<\/].*)$/i.test(v)) ? 'discard' : null),
     flags: { '-s': 'to this size', '--size': 'to this size', '-c': 'only existing files' },
   },
-  dd: { what: 'copy raw bytes', danger: args => (args.some(a => a.startsWith('of=') && !a.startsWith('of=/dev/null')) ? 'rewrite' : null) },
+  dd: { what: 'copy raw bytes', danger: args => (args.some(a => a.startsWith('of=') && !harmless(a.slice(3))) ? 'rewrite' : null) },
   jq: { what: 'query JSON', flags: { '-r': 'raw strings', '-c': 'compact', '-e': 'fail on null', '-s': 'read all into an array', '-n': 'no input', '--arg': 'set a variable' } },
   yq: { what: 'query YAML' },
   column: { what: 'align into columns', flags: { '-t': 'as a table', '-s': 'separator' } },
@@ -158,7 +177,16 @@ const G: Record<string, Entry> = {
       push: { what: 'publish commits', flags: { '-u': 'set upstream', '--force': { what: 'force, overwriting remote', danger: 'force' }, '-f': { what: 'force, overwriting remote', danger: 'force' }, '--force-with-lease': 'force, if nobody else pushed' } },
       pull: { what: 'fetch and integrate', flags: { '--rebase': 'by rebasing', '--ff-only': 'fast-forward only' } },
       fetch: { what: 'download remote commits', flags: { '--all': 'all remotes', '--prune': 'drop deleted branches' } },
-      checkout: { what: 'switch branch or restore files', danger: args => (args.includes('--') || args.includes('.') ? 'discard' : null), flags: { '-b': 'new branch', '--': 'files follow' } },
+      checkout: {
+        what: 'switch branch or restore files',
+        // Files after --, the whole tree (.), or -f / -p: uncommitted changes are dropped. A file
+        // named without -- cannot be told from a branch.
+        danger: args => {
+          const files = args.indexOf('--')
+          return (files >= 0 && files < args.length - 1) || args.includes('.') || has(args, '-f', '--force', '-p', '--patch') ? 'discard' : null
+        },
+        flags: { '-b': 'new branch', '--': 'files follow', '-f': 'force, dropping local changes', '--force': 'force, dropping local changes', '-p': 'pick changes to drop', '--patch': 'pick changes to drop' },
+      },
       switch: { what: 'switch branch', flags: { '-c': 'new branch' } },
       restore: {
         what: 'restore files',
@@ -166,7 +194,12 @@ const G: Record<string, Entry> = {
         flags: { '--staged': 'unstage', '-S': 'unstage', '--worktree': 'the working files too', '-W': 'the working files too' },
       },
       branch: { what: 'list or manage branches', flags: { '-a': 'all', '-d': 'delete', '-D': { what: 'force delete', danger: 'delete' }, '-r': 'remote', '--show-current': 'print the current one', '-v': 'with last commit' } },
-      rebase: { what: 'replay commits onto another base', danger: 'rewrite', flags: { '-i': 'interactive', '--onto': 'onto', '--continue': 'continue', '--abort': 'abort', '--autosquash': 'apply fixups' } },
+      rebase: {
+        what: 'replay commits onto another base',
+        // --abort and the like rewrite nothing: they stop, edit the plan or show.
+        danger: args => (has(args, '--abort', '--quit', '--edit-todo', '--show-current-patch') ? null : 'rewrite'),
+        flags: { '-i': 'interactive', '--onto': 'onto', '--continue': 'continue', '--abort': 'abort', '--quit': 'stop, leaving HEAD where it is', '--edit-todo': 'edit the plan', '--autosquash': 'apply fixups' },
+      },
       merge: { what: 'merge a branch', flags: { '--no-ff': 'always a merge commit', '--abort': 'abort', '--ff-only': 'fast-forward only' } },
       stash: { what: 'set changes aside', sub: { push: { what: 'set changes aside' }, pop: { what: 'bring changes back' }, list: { what: 'list stashes' }, apply: { what: 'apply a stash' }, drop: { what: 'drop a stash', danger: 'delete' }, clear: { what: 'drop every stash', danger: 'delete' } } },
       reset: { what: 'move the branch / unstage', flags: { '--hard': { what: 'discard all changes', danger: 'discard' }, '--soft': 'keep changes staged', '--mixed': 'keep changes unstaged' } },
@@ -273,18 +306,15 @@ const explainFlag = (flag: string, table: Record<string, Flag>): { text: string;
 
 const REDIRECT_TARGET = new RegExp(`${REDIRECT.source}(.*)$`)
 
-// Where a redirection loses nothing worth a warning: a device (/dev/null, /dev/stderr), or a
-// temp folder agents write scratch output to.
-const HARMLESS_TARGET = /^(\/dev\/|\/(private\/)?tmp\/|\/(private\/)?var\/folders\/|\$\{?TMPDIR\b)/
-
-// What a redirection destroys: writing to a file (>, >|, &>) replaces its content. Appending (>>)
-// and writing to a device or a temp folder lose nothing worth a warning.
+// What a redirection destroys: writing to a file (>, >|, &>, or >& followed by a file name rather
+// than a stream number) replaces its content. Appending (>>) and the harmless targets lose nothing.
 export const redirectDanger = (r: string): Danger | null => {
   const m = REDIRECT_TARGET.exec(r)
   if (!m) return null
   const [, , op, target] = m
   const t = target!.replace(/^['"]|['"]$/g, '')
-  return (op === '>' || op === '>|' || op === '&>') && t !== '' && !HARMLESS_TARGET.test(t) ? 'rewrite' : null
+  const writes = op === '>' || op === '>|' || op === '&>' || (op === '>&' && !/^(\d+-?|-)$/.test(t))
+  return writes && t !== '' && !harmless(t) ? 'rewrite' : null
 }
 
 export const describeRedirect = (r: string): string => {
