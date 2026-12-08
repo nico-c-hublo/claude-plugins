@@ -1,6 +1,6 @@
 {
   "name": "shell-lens",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "author": {
     "name": "nico-c-hublo"
   },
@@ -16,7 +16,7 @@
     "explain": {
       "type": "string",
       "title": "Model explanation",
-      "description": "complex: Haiku explains commands of 3 or more steps or with nested scripts. always: every command. off: the built-in breakdown only.",
+      "description": "complex: Haiku explains commands of 3 or more steps, with nested scripts, or over 160 characters. always: every command. off: the built-in breakdown only.",
       "options": ["complex", "always", "off"],
       "default": "complex"
     },

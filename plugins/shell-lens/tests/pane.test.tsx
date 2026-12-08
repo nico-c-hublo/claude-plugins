@@ -17,6 +17,9 @@ const PANE = {
   },
 } as const
 
+// The test runner's timer, which the plugin typings leave out.
+declare const setTimeout: (run: () => void, ms: number) => unknown
+
 // Haiku's reply, when a test gives one; otherwise the model never answers.
 const setUp = (on: On, result: (command: string) => object, reply?: string) => {
   const clock = mock.clock(on, { now: 1_000 })
@@ -824,6 +827,39 @@ test('the history is kept with the conversation, and comes back on a resume', as
   await ui.unmount()
 })
 
+test('commands that run at once never send the kept history back to an older list', async ($, on) => {
+  setUp(on, command => ({ result: { stdout: `out of ${command}\n`, stderr: '', interrupted: false } }))
+  type Kept = { value: { calls: { command: string; status: string; stdout: string }[] } }
+  const writes: Kept[] = []
+  on('state.set', (_, e, next) => {
+    const w = e as { plugin: string; key: string; value: unknown }
+    if (w.plugin === 'shell-lens' && w.key === 'saved') writes.push(w.value as Kept)
+    return next(e)
+  })
+  // The kept history is slow to read once, so one command's changes overtake the other's.
+  let reads = 0
+  on('state.get', async (_, e, next) => {
+    const { plugin, key } = e as { plugin: string; key: string }
+    if (plugin === 'shell-lens' && key === 'saved' && ++reads === 3) await new Promise(r => setTimeout(() => r(undefined), 30))
+    return next(e)
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await Promise.all(['one', 'two'].map(n => $.tool.call({ tool: 'Bash', command: `echo ${n}`, description: n })))
+
+  // Each write keeps every call the one before held, and none goes from finished back to running.
+  const states = writes.map(w => Object.fromEntries(w.value.calls.map(c => [c.command, c.status])))
+  states.slice(1).forEach((now, i) => {
+    for (const [command, status] of Object.entries(states[i]!)) {
+      expect(`${command}: ${now[command] ?? 'dropped'}`).not.toBe(`${command}: dropped`)
+      expect(`${command}: ${status} then ${now[command]}`).not.toBe(`${command}: ok then running`)
+    }
+  })
+  expect(writes.at(-1)!.value.calls.map(c => [c.command, c.status, c.stdout])).toEqual([
+    ['echo one', 'ok', 'out of echo one\n'],
+    ['echo two', 'ok', 'out of echo two\n'],
+  ])
+})
+
 test('a command still running when the conversation closed comes back without a result', async ($, on) => {
   setUp(on, ok)
   const resume = restored(on)
@@ -837,6 +873,34 @@ test('a command still running when the conversation closed comes back without a 
   expect(await ui.find({ text: /^Running:/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /Its result was not kept/ })).toBeTruthy()
   await ui.unmount()
+})
+
+test("a background command's output file is read again every 2 seconds, for 30 minutes", async ($, on) => {
+  const { clock } = setUp(on, () => ({
+    result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1', backgroundOutputPath: '/tmp/b1.out' },
+  }))
+  let file = 'starting\n'
+  let reads = 0
+  on('fs.read', (_, e, next) => {
+    if ((e as { path: string }).path !== '/tmp/b1.out') return next(e)
+    reads++
+    return { value: file as never }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev', description: 'Start the dev server' })
+
+  await clock.advance(2_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^starting$/ })).toBeTruthy()
+  file = 'starting\nready on :3000\n'
+  await clock.advance(2_000)
+  expect(await ui.find({ type: 'Text', text: /^ready on :3000$/ })).toBeTruthy()
+  await ui.unmount()
+
+  await clock.advance(30 * 60_000)
+  const before = reads
+  await clock.advance(10_000)
+  expect(reads).toBe(before)
 })
 
 // Smaller things on the open card.
