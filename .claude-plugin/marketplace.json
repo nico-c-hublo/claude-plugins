@@ -23,7 +23,7 @@
     {
       "name": "shell-lens",
       "source": "./plugins/shell-lens",
-      "description": "A live pane of every shell command Claude and its subagents run: what it is for, the command laid out to read, each step explained, and its output as the terminal would show it."
+      "description": "A live pane of every shell command Claude and its subagents run: what it is for, the command laid out to read with each line explained, and its output as the terminal would show it."
     }
   ]
 }

@@ -2,6 +2,7 @@ import { atom, memberOf, read, update } from 'claude-code'
 import type { CoreEngineInterface, Elements, Register, StateDollar, UiCopyArgs } from 'claude-code'
 
 import type { BashCall } from '../types'
+import { ARGUMENT_HINT, CLOSED, COMMAND, DESCRIPTION, openedText, settingsText, subcommand, unknownText, USAGE, type Subcommand } from './command'
 import { card, ICON, scope, timeOf, titleOf, TONE, type Breakdown, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
@@ -17,7 +18,8 @@ const PARSED_MAX = 2 * KEEP_CALLS
 const ASKED_MAX = 2 * KEEP_CALLS
 const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
-const SHELL_FENCES = new Set(['', 'bash', 'sh', 'zsh', 'shell', 'console', 'fish'])
+const EMPTY_HINT = '/shell-lens full: the whole window · /shell-lens settings: its options'
+const SHELL_FENCES =new Set(['', 'bash', 'sh', 'zsh', 'shell', 'console', 'fish'])
 
 // The state the hooks read and write here. The calls, the subagents' labels and the history kept
 // with the conversation are history.ts's: it declares those atoms and alone writes them.
@@ -83,6 +85,28 @@ const refreshPaneShown = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>
   if ((await read($, paneShown)) !== isShown) await update($, paneShown, () => isShown)
 }
 
+const runCommand = async (
+  $: StateDollar & Pick<CoreEngineInterface, 'ui' | 'config'>,
+  sub: Subcommand | null,
+  args: string,
+): Promise<string> => {
+  switch (sub) {
+    case null:
+      return unknownText(args)
+    case 'help':
+      return USAGE
+    case 'settings':
+      return settingsText(await $.config.list())
+    case 'close':
+      await $.ui.close({ id: PANE })
+      await refreshPaneShown($)
+      return CLOSED
+    case 'full':
+    case '':
+      return openedText(sub === 'full', await $.ui.open({ id: PANE, title: TITLE, ...(sub === 'full' ? { placement: 'full' as const } : {}) }))
+  }
+}
+
 // Claimed in `asked` before the request goes, so two callers at once send one. Deferred: neither the
 // hook, a press nor a drawing waits on the model, and a drawing writes nothing.
 const explainCall = ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>, call: BashCall, isWorth: boolean) => {
@@ -145,11 +169,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
-    await $.command.register({
-      name: 'shell-lens',
-      description: 'Show the shell commands of this session in a pane; full: over the whole window',
-      argumentHint: '[full]',
-    })
+    await $.command.register({ name: COMMAND, description: DESCRIPTION, argumentHint: ARGUMENT_HINT })
     if (options.openAtStart !== false) void $.ui.open({ id: PANE, title: TITLE })
     // A reload runs this again and drops the requests in flight: no card goes on waiting for them.
     await update($, asking, () => [])
@@ -183,15 +203,10 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('command.run', { command: 'shell-lens' }, async ($, e) => {
-    const isFull = e.args.trim() === 'full'
-    await $.ui.open({ id: PANE, title: TITLE, ...(isFull ? { placement: 'full' as const } : {}) })
-    const keys = 'c copies the open command, o shows its full output, x collapses it, b goes back to the main conversation from a subagent view.'
-    return {
-      text: isFull
-        ? `Bash pane opened over the whole window: the arrows scroll it, ${keys} Esc puts it back beside the transcript.`
-        : `Bash pane opened. Ctrl+X Tab moves the focus to it: the arrows scroll it, ${keys} /shell-lens full opens it over the whole window.`,
-    }
+  // What it prints is for the person: none of it goes to the model.
+  on('command.run', { command: COMMAND }, async ($, e) => {
+    const text = await runCommand($, subcommand(e.args), e.args)
+    return { text, isTextDisplayOnly: true as const }
   })
 
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
@@ -467,6 +482,9 @@ export const register: Register = (on, options) => {
           </Box>
         ) : (
           summary
+        )}
+        {list.length === 0 && !viewAgent && (
+          <Text dimColor>{e.surface === 'terminal' ? `Ctrl+X Tab: its keys · ${EMPTY_HINT}` : EMPTY_HINT}</Text>
         )}
         {list.length > 0 && (
           <Box flexDirection="column" overflowY="scroll">
