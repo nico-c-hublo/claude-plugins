@@ -13,10 +13,19 @@ export const worstDanger = (a: Danger | null, b: Danger | null): Danger | null =
 
 // A flag's explanation, or its explanation and danger when it is destructive.
 type Flag = string | { what: string; danger: Danger }
-type Entry = { what: string; danger?: Danger; flags?: Record<string, Flag>; sub?: Record<string, Entry> }
+// An entry's danger is a kind, or a rule that reads the words after the (sub-)command when only
+// some uses destroy something (git restore without --staged, dd with of=).
+type Entry = { what: string; danger?: Danger | ((args: string[]) => Danger | null); flags?: Record<string, Flag>; sub?: Record<string, Entry> }
+
+// Whether the words hold a flag, short ones bundled included (-n in -nd).
+const has = (args: string[], ...flags: string[]): boolean =>
+  args.some(a => flags.includes(a.split('=')[0]!) || flags.some(f => /^-[A-Za-z]$/.test(f) && /^-[A-Za-z]{2,}$/.test(a) && a.includes(f[1]!)))
 
 // What a simple command does, from the glossary: the line beside its code.
 export type Parts = { what: string; flags: string[]; danger: Danger | null }
+
+// An entry's danger, its rule applied to the words that follow it.
+const entryDanger = (e: Entry, args: string[]): Danger | null => (typeof e.danger === 'function' ? e.danger(args) : (e.danger ?? null))
 
 const flagWhat = (f: Flag): string => (typeof f === 'string' ? f : f.what)
 const flagDanger = (f: Flag): Danger | null => (typeof f === 'string' ? null : f.danger)
@@ -44,6 +53,13 @@ const G: Record<string, Entry> = {
   cut: { what: 'cut columns out of lines', flags: { '-d': 'separator', '-f': 'fields', '-c': 'characters' } },
   tr: { what: 'translate characters', flags: { '-d': 'delete them', '-s': 'squeeze repeats' } },
   tee: { what: 'copy input to a file and to output', flags: { '-a': 'append' } },
+  truncate: {
+    what: 'set the size of files',
+    // -s 0, -s0, --size=0, --size 0: the content is gone.
+    danger: args => (args.some((a, i) => /^(-s|--size=?)0$/.test(a) || (/^(-s|--size)$/.test(a) && args[i + 1] === '0')) ? 'discard' : null),
+    flags: { '-s': 'to this size', '--size': 'to this size', '-c': 'only existing files' },
+  },
+  dd: { what: 'copy raw bytes', danger: args => (args.some(a => a.startsWith('of=') && !a.startsWith('of=/dev/null')) ? 'rewrite' : null) },
   jq: { what: 'query JSON', flags: { '-r': 'raw strings', '-c': 'compact', '-e': 'fail on null', '-s': 'read all into an array', '-n': 'no input', '--arg': 'set a variable' } },
   yq: { what: 'query YAML' },
   column: { what: 'align into columns', flags: { '-t': 'as a table', '-s': 'separator' } },
@@ -142,13 +158,17 @@ const G: Record<string, Entry> = {
       push: { what: 'publish commits', flags: { '-u': 'set upstream', '--force': { what: 'force, overwriting remote', danger: 'force' }, '-f': { what: 'force, overwriting remote', danger: 'force' }, '--force-with-lease': 'force, if nobody else pushed' } },
       pull: { what: 'fetch and integrate', flags: { '--rebase': 'by rebasing', '--ff-only': 'fast-forward only' } },
       fetch: { what: 'download remote commits', flags: { '--all': 'all remotes', '--prune': 'drop deleted branches' } },
-      checkout: { what: 'switch branch or restore files', flags: { '-b': 'new branch', '--': 'files follow' } },
+      checkout: { what: 'switch branch or restore files', danger: args => (args.includes('--') || args.includes('.') ? 'discard' : null), flags: { '-b': 'new branch', '--': 'files follow' } },
       switch: { what: 'switch branch', flags: { '-c': 'new branch' } },
-      restore: { what: 'restore files', flags: { '--staged': 'unstage' } },
+      restore: {
+        what: 'restore files',
+        danger: args => (has(args, '--staged', '-S') && !has(args, '--worktree', '-W') ? null : 'discard'),
+        flags: { '--staged': 'unstage', '-S': 'unstage', '--worktree': 'the working files too', '-W': 'the working files too' },
+      },
       branch: { what: 'list or manage branches', flags: { '-a': 'all', '-d': 'delete', '-D': { what: 'force delete', danger: 'delete' }, '-r': 'remote', '--show-current': 'print the current one', '-v': 'with last commit' } },
-      rebase: { what: 'replay commits onto another base', flags: { '-i': 'interactive', '--onto': 'onto', '--continue': 'continue', '--abort': 'abort', '--autosquash': 'apply fixups' } },
+      rebase: { what: 'replay commits onto another base', danger: 'rewrite', flags: { '-i': 'interactive', '--onto': 'onto', '--continue': 'continue', '--abort': 'abort', '--autosquash': 'apply fixups' } },
       merge: { what: 'merge a branch', flags: { '--no-ff': 'always a merge commit', '--abort': 'abort', '--ff-only': 'fast-forward only' } },
-      stash: { what: 'set changes aside', sub: { push: { what: 'set changes aside' }, pop: { what: 'bring changes back' }, list: { what: 'list stashes' }, apply: { what: 'apply a stash' }, drop: { what: 'drop a stash' } } },
+      stash: { what: 'set changes aside', sub: { push: { what: 'set changes aside' }, pop: { what: 'bring changes back' }, list: { what: 'list stashes' }, apply: { what: 'apply a stash' }, drop: { what: 'drop a stash', danger: 'delete' }, clear: { what: 'drop every stash', danger: 'delete' } } },
       reset: { what: 'move the branch / unstage', flags: { '--hard': { what: 'discard all changes', danger: 'discard' }, '--soft': 'keep changes staged', '--mixed': 'keep changes unstaged' } },
       'rev-parse': { what: 'resolve a name to an id', flags: { '--show-toplevel': 'repo root', '--abbrev-ref': 'branch name', 'HEAD': 'current commit' } },
       'merge-base': { what: 'find the common ancestor' },
@@ -162,7 +182,7 @@ const G: Record<string, Entry> = {
       tag: { what: 'list or make tags' },
       worktree: { what: 'manage worktrees', sub: { add: { what: 'add a worktree' }, list: { what: 'list worktrees' }, remove: { what: 'remove a worktree' } } },
       config: { what: 'read or set config' },
-      clean: { what: 'delete untracked files', danger: 'delete', flags: { '-f': 'force', '-d': 'folders too', '-n': 'dry run', '-x': 'ignored files too' } },
+      clean: { what: 'delete untracked files', danger: args => (has(args, '-n', '--dry-run') ? null : 'delete'), flags: { '-f': 'force', '-d': 'folders too', '-n': 'dry run', '--dry-run': 'dry run', '-x': 'ignored files too' } },
     },
   },
   npm: { what: 'npm', sub: { install: { what: 'install dependencies' }, i: { what: 'install dependencies' }, run: { what: 'run a package script' }, test: { what: 'run tests' }, ci: { what: 'clean install' }, view: { what: 'show package info' } } },
@@ -208,7 +228,7 @@ export const describeParts = (values: string[]): Parts => {
   }
   let entry: Entry = found
   let label = entry.what
-  let pathDanger = entry.danger ?? null
+  let pathDanger = entryDanger(entry, values.slice(1))
   const flagsSeen: string[] = []
   let flagTable: Record<string, Flag> = { ...entry.flags }
   // Walk sub-commands (git stash pop), skipping the parent's flags and their values.
@@ -223,7 +243,7 @@ export const describeParts = (values: string[]): Parts => {
     const sub: Entry | undefined = entry.sub?.[v]
     if (!sub) break
     entry = sub
-    pathDanger = worstDanger(pathDanger, sub.danger ?? null)
+    pathDanger = worstDanger(pathDanger, entryDanger(sub, values.slice(i + 1)))
     label = `${name} ${values.slice(1, i + 1).filter(x => !x.startsWith('-')).join(' ')}: ${sub.what}`
     flagTable = { ...flagTable, ...sub.flags }
   }
@@ -252,6 +272,20 @@ const explainFlag = (flag: string, table: Record<string, Flag>): { text: string;
 }
 
 const REDIRECT_TARGET = new RegExp(`${REDIRECT.source}(.*)$`)
+
+// Where a redirection loses nothing worth a warning: a device (/dev/null, /dev/stderr), or a
+// temp folder agents write scratch output to.
+const HARMLESS_TARGET = /^(\/dev\/|\/(private\/)?tmp\/|\/(private\/)?var\/folders\/|\$\{?TMPDIR\b)/
+
+// What a redirection destroys: writing to a file (>, >|, &>) replaces its content. Appending (>>)
+// and writing to a device or a temp folder lose nothing worth a warning.
+export const redirectDanger = (r: string): Danger | null => {
+  const m = REDIRECT_TARGET.exec(r)
+  if (!m) return null
+  const [, , op, target] = m
+  const t = target!.replace(/^['"]|['"]$/g, '')
+  return (op === '>' || op === '>|' || op === '&>') && t !== '' && !HARMLESS_TARGET.test(t) ? 'rewrite' : null
+}
 
 export const describeRedirect = (r: string): string => {
   const m = REDIRECT_TARGET.exec(r)

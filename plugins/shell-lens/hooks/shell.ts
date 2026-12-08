@@ -3,7 +3,7 @@
 // ($(...), backticks, ( ... ), bash -c '...', xargs CMD, find -exec CMD ;).
 // It never runs anything and never fails: what it cannot read stays one opaque word.
 
-import { REDIRECT, basename, describeParts, describeRedirect, type Danger, type Parts } from './glossary'
+import { REDIRECT, basename, describeParts, describeRedirect, redirectDanger, worstDanger, type Danger, type Parts } from './glossary'
 
 // How a command is joined to the one before it.
 export type Joiner = 'first' | 'and' | 'or' | 'then' | 'pipe' | 'background'
@@ -410,7 +410,8 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
   if (assigns.length > 0 && values.length > 0) notes.unshift(`with ${assigns.map(a => `$${a}`).join(', ')} set for this command`)
 
   const what = [...pre, parts.what].join(' ')
-  return { depth, joiner, text, what, flags: parts.flags, explain: explainOf(what, parts.flags), notes, danger: parts.danger, nested }
+  const stepDanger = simple.redirects.map(redirectDanger).reduce(worstDanger, parts.danger)
+  return { depth, joiner, text, what, flags: parts.flags, explain: explainOf(what, parts.flags), notes, danger: stepDanger, nested }
 }
 
 const markSub = (s: Step): Step =>
