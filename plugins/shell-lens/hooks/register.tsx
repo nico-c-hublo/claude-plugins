@@ -1,77 +1,38 @@
 import { atom, memberOf, read, update } from 'claude-code'
-import type { CoreEngineInterface, Elements, Register, RenderChildren, StateDollar, UiCopyArgs } from 'claude-code'
+import type { CoreEngineInterface, Elements, Register, StateDollar, UiCopyArgs } from 'claude-code'
 
-import type { BashCall, CallStatus } from '../types'
+import type { BashCall } from '../types'
+import { card, ICON, scope, timeOf, titleOf, TONE, type Breakdown, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
-import { elapsed } from './format'
+import { add, callFor, KEEP_CALLS, known, live, nameAgent, patch, SHOWN_CALLS, tail } from './history'
 import { outcome, persistedPath } from './outcome'
-import { linkPaths } from './paths'
-import { render, type Line } from './screen'
-import { annotate, breakLine, countSteps, danger, details, explainScript, pretty, type Joiner, type Row, type Step } from './shell'
+import { annotate, countSteps, danger, explainScript } from './shell'
 
 const PANE = 'shell-lens'
 const TITLE = 'Bash'
-const KEEP_CALLS = 100
-const KEEP_OUTPUT = 64_000
-const SHOWN_CALLS = 40
 // The command breakdowns kept read: the calls kept, and as many Bash rows of the transcript.
 const PARSED_MAX = 2 * KEEP_CALLS
 // The calls Haiku was asked about, remembered: more than the calls kept, the oldest dropped first.
 const ASKED_MAX = 2 * KEEP_CALLS
 const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
-// What is kept with the conversation: the calls the pane shows, each output's last characters, and
-// the whole under the engine's 100,000 characters a value.
-const SAVED_OUTPUT = 2_000
-const SAVED_SIZE = 90_000
+// The fences a reply's Copy button goes under: shell, or no language named.
+const SHELL_FENCES = new Set(['', 'bash', 'sh', 'zsh', 'shell', 'console', 'fish'])
 
-// Change the tag when BashCall's fields change: a reload then starts from an empty list. A value
-// added to a field's type needs no new tag: what older code wrote still reads the same. The other way
-// round, older code reading a newer status draws it with no icon or tone: the tag does not guard that.
-const calls = atom({ plugin: 'shell-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
+// The state the hooks read and write here. The calls, the subagents' labels and the history kept
+// with the conversation are history.ts's: it declares those atoms and alone writes them.
 const toggled = atom({ plugin: 'shell-lens', key: 'toggled' } as const, [])
 const full = atom({ plugin: 'shell-lens', key: 'full' } as const, [])
-const agents = atom({ plugin: 'shell-lens', key: 'agents' } as const, {})
 const tick = atom({ plugin: 'shell-lens', key: 'tick' } as const, 0)
 const summaries = atom({ plugin: 'shell-lens', key: 'summaries' } as const, '')
-const saved = atom({ plugin: 'shell-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
 const paneShown = atom({ plugin: 'shell-lens', key: 'paneShown' } as const, true)
 const inlineOpened = atom({ plugin: 'shell-lens', key: 'inlineOpened' } as const, [])
 const asking = atom({ plugin: 'shell-lens', key: 'asking' } as const, [])
 const asked = atom({ plugin: 'shell-lens', key: 'asked' } as const, [])
 
-// What a card needs from where it is drawn: the pane, or a Bash row of the transcript (inline mode).
-type CardContext = {
-  els: Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Code' | 'Link' | 'Progress'>
-  width: number
-  isFullWindow: boolean
-  viewAgent: string | null | undefined
-  labels: Record<string, string>
-  now: number
-  fullIds: string[]
-  isOpen: (call: BashCall) => boolean
-  // The calls whose Haiku answer is on its way: their open card says so under its header.
-  askingIds: string[]
-  keys: (call: BashCall, hotkey: string) => { plain?: true; hotkey?: string }
-  toggle: (call: BashCall) => unknown
-  toggleFull: (id: string) => unknown
-  copy: (call: BashCall) => unknown
-  openAgent: (agentId: string) => unknown
-  // Haiku's one line for the whole command, under the header; the pane leaves it out.
-  summaryOf?: (call: BashCall) => string
-}
-
-// A call's card in the pane and its row in the transcript light together under the pointer.
-const scope = (id: string) => `shell-lens:${id}`.slice(0, 64)
-
-const tail = (text: string, max = KEEP_OUTPUT) => (text.length > max ? text.slice(text.length - max) : text)
-
 // A list mapper that adds the id when it is missing and takes it out when it is there.
 const flip = (id: string) => (ids: string[]) => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
-
-// What a folded row and the desktop's minimized pane call a command: its description, else its first line.
-const titleOf = (call: BashCall) => call.description || call.command.split('\n')[0]!
 
 // What the transcript adds under a Bash row or a folded run: the ▲ warnings, then Haiku's summary,
 // dim; nothing when there is neither. A row's summary lights up under the pointer (`group`).
@@ -96,149 +57,31 @@ const marks = (
     </Box>
   )
 
-// The card's buttons that leave the card, the same in the pane and in the transcript.
-type Ui = Pick<CoreEngineInterface, 'ui'>
-const copier = ($: Ui, surface: UiCopyArgs['surface']) => async (call: BashCall) => {
-  const copied = await $.ui.copy({ text: call.command, surface })
-  $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
-}
-// Puts the agent's transcript in the main view, as /tasks does; the pane then follows it.
-const agentOpener = ($: Ui) => async (agentId: string) => {
-  const shown = await $.ui.view({ agentId })
-  if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
-}
-// A card's open/fold press, the same in the pane and in the transcript: `press` flips the call in the
-// list of presses that place keeps, and a card it opens asks Haiku, once.
-const toggler =
-  (
-    $: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>,
-    press: (id: string) => Promise<unknown>,
-    isOpen: (call: BashCall) => boolean,
-    isWorth: (call: BashCall) => boolean,
-  ) =>
-  async (call: BashCall) => {
+// A card's buttons, the same in the pane and in the transcript. Its open/fold press: `press` flips the
+// call in the list of presses that place keeps, and a card it opens asks Haiku, once, if `isWorth`.
+const actionsFor = (
+  $: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model' | 'ui'>,
+  surface: UiCopyArgs['surface'],
+  press: (id: string) => Promise<unknown>,
+  isOpen: (call: BashCall) => boolean,
+  isWorth: (call: BashCall) => boolean,
+): CardContext['actions'] => ({
+  toggle: async call => {
     const isOpening = !isOpen(call)
     await press(call.id)
     if (isOpening) explainCall($, call, isWorth(call))
-  }
-
-const ICON: Record<CallStatus, string> = { running: '◐', ok: '✓', error: '✗', denied: '⊘', background: '↻', unknown: '?' }
-const TONE: Record<CallStatus, string> = {
-  running: 'warning',
-  ok: 'success',
-  error: 'error',
-  denied: 'inactive',
-  background: 'suggestion',
-  unknown: 'inactive',
-}
-
-// A card's note: the deny reason in red, a missing result dim (no tone), an interruption or a
-// timeout in yellow.
-const NOTE_TONE: Record<CallStatus, string | undefined> = {
-  running: 'warning',
-  ok: 'warning',
-  error: 'warning',
-  denied: 'error',
-  background: 'warning',
-  unknown: undefined,
-}
-
-// A failure's exit code on its header; `exit ?` when its text did not say.
-const exitOf = (call: BashCall) => {
-  if (call.exitCode === 'unknown') return 'exit ?'
-  if (call.exitCode === null || call.exitCode === 0) return null
-  return `exit ${call.exitCode}`
-}
-
-// How long a call took, or has run so far; a call whose end is unknown has no time to show.
-const timeOf = (call: BashCall, now: number) => (call.status === 'unknown' ? '—' : elapsed((call.endedAt ?? now) - call.startedAt))
-
-// Beside the code, a joiner is said only where its operator does not speak for itself.
-const LEAD: Partial<Record<Joiner, string>> = { or: 'if that failed: ', background: 'in the background, at once: ' }
-// A nested step has no code line of its own: its operator goes before its text.
-const OP: Record<Joiner, string> = { first: '', and: '&& ', or: '|| ', then: '', pipe: '| ', background: '& ' }
-// The explanation sits beside the code when it keeps at least this many columns there, the code
-// having taken its longest line, up to CODE_SHARE of the card; under the code otherwise.
-const MIN_TEXT = 30
-const CODE_SHARE = 0.55
-// Between the code and what it does, when they sit side by side.
-const GAP = 2
-// The fences a reply's Copy button goes under: shell, or no language named.
-const SHELL_FENCES = new Set(['', 'bash', 'sh', 'zsh', 'shell', 'console', 'fish'])
-
-// The fallback's links between steps, when the code cannot be annotated line by line.
-const JOIN_TEXT: Record<Joiner, string> = {
-  first: '',
-  and: '↓ only if that succeeded (&&)',
-  or: '↓ only if that failed (||)',
-  then: '↓ then (;)',
-  pipe: '│ its output is piped into (|)',
-  background: '↓ in the background (&), and at once',
-}
-
-const CUT_OFF = 'Its result was not kept: the conversation closed while it ran.'
-
-// The saved calls this session has not run, with the session's own: a resume or a fork brings the
-// saved ones back. One that was running when the conversation closed has no result to show, and
-// may have succeeded as well as failed: it is neither. Up to 0.10.0 such a call was kept as failed,
-// with the same note: it comes back without a result too. One in the background keeps the output it
-// had printed.
-const merge = (kept: BashCall[], live: BashCall[]): BashCall[] => {
-  const ids = new Set(live.map(c => c.id))
-  const restored = kept
-    .filter(c => !ids.has(c.id))
-    .map(c =>
-      c.status === 'running' || (c.status === 'error' && c.note === CUT_OFF)
-        ? { ...c, status: 'unknown' as const, endedAt: null, note: CUT_OFF }
-        : c,
-    )
-  return [...restored, ...live].sort((a, b) => a.startedAt - b.startedAt)
-}
-
-// The history as it is kept: the last calls shown, each output's tail, oldest dropped past the size.
-const compact = (list: BashCall[], labels: Record<string, string>) => {
-  let kept = list.slice(-SHOWN_CALLS).map(c => ({ ...c, stdout: tail(c.stdout, SAVED_OUTPUT), stderr: tail(c.stderr, SAVED_OUTPUT) }))
-  const value = () => ({
-    calls: kept,
-    agents: Object.fromEntries(Object.entries(labels).filter(([id]) => kept.some(c => c.agentId === id))),
-  })
-  while (kept.length > 0 && JSON.stringify(value()).length > SAVED_SIZE) kept = kept.slice(1)
-  return value()
-}
-
-// A list mapper that changes one call.
-const patching =
-  (id: string, change: (call: BashCall) => Partial<BashCall>) =>
-  (list: BashCall[]): BashCall[] =>
-    list.map(call => (call.id === id ? { ...call, ...change(call) } : call))
-
-// Every change to the calls is kept with the conversation as well, merged with what came back.
-// Changes go one at a time: `update` retries each value on its own, not the calls and their kept
-// copy together, so two at once (a result, a background poll, Haiku's lines) could otherwise write
-// the older list last.
-let changing: Promise<unknown> = Promise.resolve()
-const change = ($: StateDollar, fn: (list: BashCall[]) => BashCall[], keptMapper = (list: BashCall[]) => list): Promise<void> => {
-  const run = changing.then(async () => {
-    const list = await update($, calls, fn)
-    const labels = await read($, agents)
-    await update($, saved, kept => compact(merge(keptMapper(kept.calls), list), { ...kept.agents, ...labels }), { lasts: 'transcript' })
-  })
-  changing = run.catch(() => undefined)
-  return run
-}
-
-// One call changed wherever it is kept: in the session's list, or among those a resume or a fork
-// brought back, which only the kept copy holds.
-const patch = ($: StateDollar, id: string, fn: (call: BashCall) => Partial<BashCall>) => change($, patching(id, fn), patching(id, fn))
-
-// The calls and the subagents' labels: the session's own, with those a resume or a fork brought back.
-const known = async ($: StateDollar) => {
-  const kept = await read($, saved)
-  return { calls: merge(kept.calls, await read($, calls)), labels: { ...kept.agents, ...(await read($, agents)) } }
-}
-
-// The call a transcript row stands for, as the pane keeps it; null once it is gone from the list.
-const callFor = async ($: StateDollar, id: string) => (await known($)).calls.find(c => c.id === id) ?? null
+  },
+  toggleFull: id => update($, full, flip(id)),
+  copy: async call => {
+    const copied = await $.ui.copy({ text: call.command, surface })
+    $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
+  },
+  // Puts the agent's transcript in the main view, as /tasks does; the pane then follows it.
+  openAgent: async agentId => {
+    const shown = await $.ui.view({ agentId })
+    if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
+  },
+})
 
 // Whether the pane is drawn and in front: read again when a command starts and while one runs.
 const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
@@ -295,8 +138,8 @@ export const register: Register = (on, options) => {
   // Each call's breakdown, read once rather than on every redraw of the pane (a tick a second
   // while something runs) or of the transcript's Bash rows. The least recently read go past
   // PARSED_MAX. It starts over on a reload, as the module's variables do.
-  const parsed = new Map<string, { command: string; steps: Step[]; rows: Row[] | null; danger: Uppercase<Danger> | null }>()
-  const analysis = (id: string, command: string) => {
+  const parsed = new Map<string, Breakdown & { command: string }>()
+  const analysis = (id: string, command: string): Breakdown => {
     let entry = parsed.get(id)
     parsed.delete(id)
     if (!entry || entry.command !== command) {
@@ -332,7 +175,7 @@ export const register: Register = (on, options) => {
     // Elapsed times move while something runs, and the status line hears whether the pane shows.
     $.clock.every(1_000, () => {
       void (async () => {
-        const list = await read($, calls)
+        const list = await live($)
         if (!list.some(c => c.status === 'running')) return
         await update($, tick, n => n + 1)
         await checkPane($).catch(() => undefined)
@@ -343,7 +186,7 @@ export const register: Register = (on, options) => {
     $.clock.every(POLL_MS, () => {
       void (async () => {
         const now = await $.clock.now()
-        const polled = (await read($, calls)).filter(
+        const polled = (await live($)).filter(
           c => c.status === 'background' && c.backgroundPath && now - c.startedAt <= POLL_FOR_MS,
         )
         for (const id of seen.keys()) if (!polled.some(c => c.id === id)) seen.delete(id)
@@ -372,7 +215,7 @@ export const register: Register = (on, options) => {
 
   // While commands run and the pane is closed or behind another, the status line counts them.
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
-    const list = await read($, calls)
+    const list = await live($)
     const isShown = await read($, paneShown)
     const running = list.filter(c => c.status === 'running').length
     if (running === 0 || isShown || e.props.maxRows === 0) return next(e)
@@ -399,24 +242,18 @@ export const register: Register = (on, options) => {
         if (call.status === 'running') await read($, tick)
         const opened = await read($, inlineOpened)
         const summary = await read($, memberOf(summaries, e))
-        const { card } = cards({
-          els: $.ui.resolve(e),
-          width: Math.max(40, (e.viewport?.columns ?? 100) - 2),
-          isFullWindow: false,
-          viewAgent: null,
-          labels,
-          now: await $.clock.now(),
-          fullIds: await read($, full),
-          isOpen: c => opened.includes(c.id),
-          askingIds: await read($, asking),
-          keys: () => ({}),
-          toggle: toggler($, id => update($, inlineOpened, flip(id)), c => opened.includes(c.id), isWorthAsking),
-          toggleFull: id => update($, full, flip(id)),
-          copy: copier($, e.surface),
-          openAgent: agentOpener($),
-          summaryOf: () => summary,
+        const els = $.ui.resolve(e)
+        const now = await $.clock.now()
+        const fullIds = await read($, full)
+        const askingIds = await read($, asking)
+        const isOpen = (c: BashCall) => opened.includes(c.id)
+        return card(call, {
+          els,
+          layout: { width: Math.max(40, (e.viewport?.columns ?? 100) - 2), isFullWindow: false, outputLines },
+          facts: { analysis, cwd, now, labels, viewAgent: null, askingIds, summaryOf: () => summary },
+          person: { isOpen, fullIds, keys: () => ({}) },
+          actions: actionsFor($, e.surface, id => update($, inlineOpened, flip(id)), isOpen, isWorthAsking),
         })
-        return card(call)
       }
     }
     const els = $.ui.resolve(e)
@@ -530,12 +367,8 @@ export const register: Register = (on, options) => {
       ai: null,
     }
     try {
-      if (agentId && !(agentId in (await read($, agents)))) {
-        const found = (await $.agent.list()).find(a => a.id === agentId)
-        const label = found ? `${found.type}: ${found.description}` : `agent ${agentId.slice(0, 6)}`
-        await update($, agents, map => ({ ...map, [agentId]: label }))
-      }
-      await change($, list => [...list, call].slice(-KEEP_CALLS))
+      if (agentId) await nameAgent($, agentId)
+      await add($, call)
       await checkPane($).catch(() => undefined)
       // compact and unfold show Haiku's summary under the row, read without opening anything, and
       // the pane's newest card is open: both ask now. Inline with the pane hidden, the summary and
@@ -559,335 +392,6 @@ export const register: Register = (on, options) => {
     return ran
   }).catch(($, e, next) => next(e))
 
-  // A call's card, as the pane draws it and, in the inline transcript mode, under its row.
-  const cards = (ctx: CardContext) => {
-    const { Box, Text, Button, Code, Link, Progress } = ctx.els
-    const { width, isFullWindow, viewAgent, labels, now, fullIds, isOpen, askingIds, keys, toggle, toggleFull, copy, openAgent, summaryOf } = ctx
-    // A line of output in its colours; the file paths in it are links that open the file.
-    const spans = (line: Line) =>
-      line.length === 0 ? (
-        <Text> </Text>
-      ) : (
-        <Text wrap={isFullWindow ? 'wrap' : 'truncate-end'}>
-          {line.flatMap(s =>
-            linkPaths(s.text, cwd).map(piece =>
-              piece.href !== null ? (
-                <Link href={piece.href}>{piece.text}</Link>
-              ) : (
-                <Text color={s.fg} backgroundColor={s.bg} bold={s.bold} dimColor={s.dim} italic={s.italic} underline={s.underline} inverse={s.inverse} strikethrough={s.strike}>
-                  {piece.text}
-                </Text>
-              ),
-            ),
-          )}
-        </Text>
-      )
-
-    const steps = (items: Step[], depth: number): RenderChildren[] =>
-      items.flatMap((s, i) => {
-        const pad = '  '.repeat(depth)
-        const rows: RenderChildren[] = []
-        if (i > 0 && s.joiner !== 'first') rows.push(<Text dimColor>{`${pad}  ${JOIN_TEXT[s.joiner]}`}</Text>)
-        rows.push(
-          <Text wrap="truncate-end">
-            <Text>{`${pad}${depth > 0 && i === 0 ? '↳ ' : '▸ '}`}</Text>
-            <Text color="suggestion" bold>
-              {s.text}
-            </Text>
-          </Text>,
-        )
-        rows.push(<Text>{`${pad}  ${s.explain}`}</Text>)
-        for (const note of s.notes) rows.push(<Text dimColor>{`${pad}  ⤷ ${note}`}</Text>)
-        if (s.nested.length > 0) rows.push(...steps(s.nested, depth + 1))
-        return rows
-      })
-
-    // What a step does, in Haiku's words when it answered for the line (marked ✦), else the
-    // glossary's; then its flags and redirections, dim, which stay the glossary's facts.
-    const explanation = (s: Step, lead = '', ai?: string) => {
-      const more = details(s)
-      const what =
-        ai !== undefined ? (
-          <Text>
-            {lead + ai}
-            <Text dimColor> ✦</Text>
-          </Text>
-        ) : (
-          <Text>{lead + s.what}</Text>
-        )
-      return [what, ...(more ? [<Text dimColor>{more}</Text>] : [])]
-    }
-
-    // Steps nested in a line ($(…), bash -c, xargs, find -exec, wrappers), under it and one notch in.
-    const nestedRows = (items: Step[], pad: number): RenderChildren[] =>
-      items.flatMap(s => [
-        <Box flexDirection="column" paddingLeft={pad}>
-          <Text color="suggestion">{`↳ ${OP[s.joiner]}${s.text}`}</Text>
-          <Box flexDirection="column" paddingLeft={2}>
-            {explanation(s, LEAD[s.joiner])}
-          </Box>
-        </Box>,
-        ...nestedRows(s.nested, pad + 2),
-      ])
-
-    // The laid-out command, each line with what it does: beside it where the text keeps MIN_TEXT
-    // columns, under it otherwise. Lines that run nothing (do, done, a heredoc body) stay together as one block. Code
-    // is never cut: a line wider than its column goes on under itself, in the column, broken at a
-    // space or after a slash.
-    const annotated = (rows: Row[], ai: BashCall['ai']) => {
-      // The card's border and padding take four columns, the gap between code and text two.
-      const fullWidth = width - 4
-      const codeWidth = Math.min(Math.max(...rows.map(r => r.code.length)), Math.floor((fullWidth - GAP) * CODE_SHARE))
-      const isWide = isFullWindow || fullWidth - GAP - codeWidth >= MIN_TEXT
-      const out: RenderChildren[] = []
-      let bare: string[] = []
-      const flush = () => {
-        if (bare.length > 0) out.push(<Code source={bare.map(l => breakLine(l, fullWidth)).join('\n')} language="bash" />)
-        bare = []
-      }
-      for (const [i, row] of rows.entries()) {
-        if (row.step === null) {
-          bare.push(row.code)
-          continue
-        }
-        flush()
-        const lead = LEAD[row.step.joiner]
-        const said = ai?.[i]
-        if (isWide) {
-          out.push(
-            <Box flexDirection="row" gap={GAP}>
-              <Box width={codeWidth} flexShrink={0}>
-                <Code source={breakLine(row.code, codeWidth)} language="bash" />
-              </Box>
-              <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-                {explanation(row.step, lead, said)}
-              </Box>
-            </Box>,
-          )
-        } else {
-          out.push(
-            <Code source={breakLine(row.code, fullWidth)} language="bash" />,
-            <Box flexDirection="column" paddingLeft={5}>
-              {explanation(row.step, lead, said)}
-            </Box>,
-          )
-        }
-        out.push(...nestedRows(row.step.nested, row.code.length - row.code.trimStart().length + 2))
-      }
-      flush()
-      return out
-    }
-
-    // Where the lines cannot be annotated: Haiku's answers apart, each after its line of code.
-    const haiku = (command: string, ai: Record<number, string>) => {
-      const code = pretty(command).split('\n')
-      return Object.keys(ai)
-        .map(Number)
-        .sort((a, b) => a - b)
-        .map(i => (
-          <Text>
-            <Text color="suggestion">{code[i]?.trim() ?? ''}</Text>
-            {` — ${ai[i]}`}
-          </Text>
-        ))
-    }
-
-    // One row, shared by the open and the folded card: status, time, who, what, and what went wrong.
-    const header = (call: BashCall) => {
-      const time = timeOf(call, now)
-      const title = titleOf(call)
-      // Only a subagent's command is tagged: Claude's own are the default. The type alone here,
-      // its task in the open card.
-      const agentType = call.agentId ? (labels[call.agentId] ?? 'subagent').split(': ')[0]! : null
-      const flag = analysis(call.id, call.command).danger
-      const exit = exitOf(call)
-      const status = [
-        <Text color={TONE[call.status]} bold>
-          {ICON[call.status]}
-        </Text>,
-        <Box width={6} flexShrink={0} justifyContent="flex-end">
-          <Text dimColor>{time}</Text>
-        </Box>,
-      ]
-      const tag = <Text color="suggestion">{`⑂ ${agentType}`}</Text>
-      const what = [
-        <Box flexGrow={1} flexShrink={1}>
-          <Text bold wrap="truncate-end">
-            {title}
-          </Text>
-        </Box>,
-        ...(exit !== null
-          ? [
-              <Box flexShrink={0}>
-                <Text color="error">{exit}</Text>
-              </Box>,
-            ]
-          : []),
-        ...(flag !== null
-          ? [
-              <Box flexShrink={0}>
-                <Text color="error" bold>{`▲ ${flag}`}</Text>
-              </Box>,
-            ]
-          : []),
-      ]
-      const label = `${title} · ${time}`
-      // The tag opens the agent's conversation. A card holds no button, so on such a row the
-      // status and the title are buttons of their own on each side of it, both folding the card.
-      // Each is labelled with its own part only: VS Code and the mobile apps draw the labels alone.
-      // The title's column stretches its card, so exit and ▲ stay at the right edge as on other
-      // rows. In that agent's own view the tag would open what is already open: it stays text there.
-      if (agentType !== null && call.agentId !== viewAgent) {
-        const agentId = call.agentId!
-        return (
-          <Box flexDirection="row" gap={1}>
-            <Box flexShrink={0}>
-              <Button key={`head-${call.id}`} plain label={`${ICON[call.status]} ${time}`} onPress={() => toggle(call)}>
-                <Box flexDirection="row" gap={1}>
-                  {status}
-                </Box>
-              </Button>
-            </Box>
-            <Box flexShrink={0}>
-              <Button key={`agent-${call.id}`} plain label={`Open ${agentType}'s conversation`} onPress={() => openAgent(agentId)}>
-                {tag}
-              </Button>
-            </Box>
-            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-              <Button key={`title-${call.id}`} plain label={title} onPress={() => toggle(call)}>
-                <Box flexDirection="row" gap={1}>
-                  {what}
-                </Box>
-              </Button>
-            </Box>
-          </Box>
-        )
-      }
-      return (
-        <Button key={`head-${call.id}`} plain label={label} onPress={() => toggle(call)}>
-          <Box flexDirection="row" gap={1}>
-            {status}
-            {agentType !== null && <Box flexShrink={0}>{tag}</Box>}
-            {what}
-          </Box>
-        </Button>
-      )
-    }
-
-    const output = (call: BashCall) => {
-      if (call.status === 'running')
-        return [
-          <Box marginTop={1}>
-            <Progress label="Running: its output shows here when it ends." color={TONE.running} />
-          </Box>,
-        ]
-      if (call.status === 'denied') return []
-      const out = render(call.stdout)
-      const err = render(call.stderr)
-      const isFull = fullIds.includes(call.id)
-      const rows: RenderChildren[] = []
-      const section = (title: string, lines: Line[], tone?: string) => {
-        if (lines.length === 0) return
-        const shown = isFull ? lines : lines.slice(-outputLines)
-        const hidden = lines.length - shown.length
-        rows.push(
-          <Box marginTop={1}>
-            <Text color={tone} dimColor={!tone}>
-              {`${title} · ${lines.length} line${lines.length === 1 ? '' : 's'}${hidden > 0 ? `, last ${shown.length}` : ''}`}
-            </Text>
-          </Box>,
-        )
-        rows.push(...shown.map(spans))
-      }
-      if (out.fullScreen && out.fullScreen.length > 0) section('Last full-screen frame', out.fullScreen)
-      section('Output', out.lines)
-      section('Errors', err.lines, 'error')
-      if (rows.length === 0)
-        rows.push(
-          <Box marginTop={1}>
-            <Text dimColor>No output.</Text>
-          </Box>,
-        )
-      const longest = Math.max(out.lines.length, err.lines.length, out.fullScreen?.length ?? 0)
-      if (longest > outputLines)
-        rows.push(
-          <Button
-            key={`full-${call.id}`}
-            label={isFull ? `Last ${outputLines} lines` : 'Full output'}
-            dimColor
-            {...keys(call, 'o')}
-            onPress={() => toggleFull(call.id)}
-          />,
-        )
-      return rows
-    }
-
-    const card = (call: BashCall) => {
-      // Folded: the header alone, its icon under the open card's (border and padding).
-      if (!isOpen(call)) {
-        return (
-          <Box flexDirection="column" paddingLeft={1} hover={{ scope: scope(call.id), backgroundColor: 'subtle' }}>
-            {header(call)}
-          </Box>
-        )
-      }
-      const { steps: breakdown, rows } = analysis(call.id, call.command)
-      const isSimple = countSteps(breakdown) === 1 && breakdown[0]!.notes.length === 0
-      // The fallback: the code, then its steps apart, joined in words.
-      const apart = (
-        <Box flexDirection="column">
-          <Code source={pretty(call.command)} language="bash" />
-          {isSimple ? (
-            <Text dimColor>{breakdown[0]!.explain}</Text>
-          ) : (
-            <Box flexDirection="column" marginTop={1}>
-              <Text dimColor>Steps</Text>
-              {steps(breakdown, 0)}
-            </Box>
-          )}
-        </Box>
-      )
-      return (
-        <Box
-          flexDirection="column"
-          borderStyle="round"
-          borderColor={TONE[call.status]}
-          paddingX={1}
-          hover={{ scope: scope(call.id), borderColor: 'claude' }}
-        >
-          {header(call)}
-          {askingIds.includes(call.id) && <Text dimColor>✦ asking Haiku…</Text>}
-          {call.agentId !== null && (
-            <Text color="suggestion" wrap="truncate-end">{`⑂ ${labels[call.agentId] ?? 'subagent'}`}</Text>
-          )}
-          {summaryOf !== undefined && summaryOf(call) !== '' && (
-            <Text dimColor wrap="truncate-end">{`✦ ${summaryOf(call)}`}</Text>
-          )}
-          {rows !== null ? <Box flexDirection="column">{annotated(rows, call.ai)}</Box> : apart}
-          {rows === null && call.ai !== null && (
-            <Box flexDirection="column" marginTop={1}>
-              <Text dimColor>Explained by Haiku</Text>
-              {haiku(call.command, call.ai)}
-            </Box>
-          )}
-          {call.note !== '' && (
-            <Text color={NOTE_TONE[call.status]} dimColor={NOTE_TONE[call.status] === undefined}>
-              {call.note}
-            </Text>
-          )}
-          {output(call)}
-          <Box gap={2} marginTop={1}>
-            <Button key={`copy-${call.id}`} label="Copy command" variant="primary" {...keys(call, 'c')} onPress={() => copy(call)} />
-            <Button key={`fold-${call.id}`} label="Collapse" dimColor {...keys(call, 'x')} onPress={() => toggle(call)} />
-          </Box>
-        </Box>
-      )
-    }
-
-
-    return { card }
-  }
-
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Code, Link, Progress } = $.ui.resolve(e)
     const { calls: all, labels } = await known($)
@@ -910,24 +414,15 @@ export const register: Register = (on, options) => {
     // "c: Copy command", so the keys show; the other open cards keep plain buttons.
     const keyed = list.find(isOpen)?.id
     const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})
-    const { card } = cards({
+    const ctx: CardContext = {
       els: { Box, Text, Button, Code, Link, Progress },
-      width,
-      isFullWindow,
-      viewAgent,
-      labels,
-      now,
-      fullIds,
-      isOpen,
-      askingIds,
-      keys,
+      layout: { width, isFullWindow, outputLines },
+      facts: { analysis, cwd, now, labels, viewAgent, askingIds },
+      person: { isOpen, fullIds, keys },
       // A card opened here asks Haiku, the first time, when the tool.call hook did not (the pane
       // hidden in the inline mode).
-      toggle: toggler($, id => update($, toggled, flip(id)), isOpen, isWorthAsking),
-      toggleFull: id => update($, full, flip(id)),
-      copy: copier($, e.surface),
-      openAgent: agentOpener($),
-    })
+      actions: actionsFor($, e.surface, id => update($, toggled, flip(id)), isOpen, isWorthAsking),
+    }
 
     // Inline: a card can be open here without a press: the newest, by default, and one folded by
     // hand once a newer command takes the top. With the pane hidden when its command started, nothing
@@ -1008,7 +503,7 @@ export const register: Register = (on, options) => {
         )}
         {list.length > 0 && (
           <Box flexDirection="column" overflowY="scroll">
-            {list.map(card)}
+            {list.map(call => card(call, ctx))}
           </Box>
         )}
       </Box>
