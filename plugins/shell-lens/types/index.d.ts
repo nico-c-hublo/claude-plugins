@@ -50,6 +50,8 @@ declare module 'claude-code' {
       inlineOpened: string[]
       // The calls whose Haiku explanation is on its way, so their open card says so.
       asking: string[]
+      // The calls Haiku was asked about, so each is asked once, a reload included.
+      asked: string[]
     }
   }
 }

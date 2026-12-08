@@ -14,6 +14,8 @@ const KEEP_OUTPUT = 64_000
 const SHOWN_CALLS = 40
 // The command breakdowns kept read: the calls kept, and as many Bash rows of the transcript.
 const PARSED_MAX = 2 * KEEP_CALLS
+// The calls Haiku was asked about, remembered: more than the calls kept, the oldest dropped first.
+const ASKED_MAX = 2 * KEEP_CALLS
 const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
 // What is kept with the conversation: the calls the pane shows, each output's last characters, and
@@ -32,6 +34,7 @@ const saved = atom({ plugin: 'shell-lens', key: 'saved' } as const, { calls: [],
 const paneShown = atom({ plugin: 'shell-lens', key: 'paneShown' } as const, true)
 const inlineOpened = atom({ plugin: 'shell-lens', key: 'inlineOpened' } as const, [])
 const asking = atom({ plugin: 'shell-lens', key: 'asking' } as const, [])
+const asked = atom({ plugin: 'shell-lens', key: 'asked' } as const, [])
 
 // What a card needs from where it is drawn: the pane, or a Bash row of the transcript (inline mode).
 type CardContext = {
@@ -99,6 +102,20 @@ const agentOpener = ($: Ui) => async (agentId: string) => {
   const shown = await $.ui.view({ agentId })
   if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
 }
+// A card's open/fold press, the same in the pane and in the transcript: `press` flips the call in the
+// list of presses that place keeps, and a card it opens asks Haiku, once.
+const toggler =
+  (
+    $: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>,
+    press: (id: string) => Promise<unknown>,
+    isOpen: (call: BashCall) => boolean,
+    isWorth: (call: BashCall) => boolean,
+  ) =>
+  async (call: BashCall) => {
+    const isOpening = !isOpen(call)
+    await press(call.id)
+    if (isOpening) explainCall($, call, isWorth(call))
+  }
 
 const elapsed = (ms: number) => {
   const s = ms / 1000
@@ -170,11 +187,11 @@ const patching =
 // copy together, so two at once (a result, a background poll, Haiku's lines) could otherwise write
 // the older list last.
 let changing: Promise<unknown> = Promise.resolve()
-const change = ($: StateDollar, fn: (list: BashCall[]) => BashCall[], keptFn = (list: BashCall[]) => list): Promise<void> => {
+const change = ($: StateDollar, fn: (list: BashCall[]) => BashCall[], keptMapper = (list: BashCall[]) => list): Promise<void> => {
   const run = changing.then(async () => {
     const list = await update($, calls, fn)
     const labels = await read($, agents)
-    await update($, saved, kept => compact(merge(keptFn(kept.calls), list), { ...kept.agents, ...labels }), { lasts: 'transcript' })
+    await update($, saved, kept => compact(merge(keptMapper(kept.calls), list), { ...kept.agents, ...labels }), { lasts: 'transcript' })
   })
   changing = run.catch(() => undefined)
   return run
@@ -200,33 +217,25 @@ const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
   if ((await read($, paneShown)) !== isShown) await update($, paneShown, () => isShown)
 }
 
-// The calls already weighed for Haiku, asked about or found not worth it, so none is asked twice (a
-// card opened again, opened in the pane and in the transcript both, or drawn open in the pane at every
-// redraw) and none is parsed again to weigh it. The oldest go past PARSED_MAX, more than the calls
-// kept. It starts over on a reload; a call that already holds Haiku's lines is not asked again either.
-const asked = new Set<string>()
-
-type ExplainMode = 'complex' | 'always' | 'off'
-
-// Whether the `explain` option finds the command worth asking Haiku about.
-const isWorthAsking = (command: string, mode: ExplainMode) => {
-  if (mode !== 'complex') return mode === 'always'
-  const steps = explainScript(command)
-  return countSteps(steps) >= 3 || steps.some(s => s.nested.length > 0) || command.length > 160
-}
-
 // Haiku's explanation of a call: its summary, for the transcript and the inline card, and its lines,
-// for the open card. Asked once per call, from the tool.call hook in the compact and unfold modes or
-// while the pane shows, from the open buttons of the pane and of the inline card, and, in the inline
-// mode, from the pane's drawing for the cards it draws open. After the hook, the press or the
-// drawing, so none of them waits on the model.
-const explainCall = ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>, call: BashCall, mode: ExplainMode) => {
-  if (asked.has(call.id) || call.ai !== null) return
-  asked.add(call.id)
-  if (asked.size > PARSED_MAX) asked.delete(asked.values().next().value!)
-  if (!isWorthAsking(call.command, mode)) return
+// for the open card. Asked from the tool.call hook in the compact and unfold modes or while the pane
+// shows, from the open buttons of the pane and of the inline card, and, in the inline mode, from the
+// pane's drawing for the cards it draws open. The caller says whether the `explain` option finds the
+// call worth asking. Once per call: the call is claimed in `asked`, kept with the session's state so
+// a reload does not ask again, before the request goes, so two callers at once (a press and a redraw)
+// send one. A call that already holds Haiku's lines, as one a resume brought back may, is not asked.
+// The claim and the request come after the hook, the press or the drawing: none of them waits on the
+// model, and a drawing writes nothing.
+const explainCall = ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>, call: BashCall, isWorth: boolean) => {
+  if (!isWorth || call.ai !== null) return
   $.clock.after(0, () => {
     void (async () => {
+      let isClaimed = false
+      await update($, asked, ids => {
+        isClaimed = !ids.includes(call.id)
+        return isClaimed ? [...ids, call.id].slice(-ASKED_MAX) : ids
+      })
+      if (!isClaimed) return
       await update($, asking, ids => [...ids, call.id])
       try {
         const reply = await $.model.complete({
@@ -248,7 +257,7 @@ const explainCall = ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model
 }
 
 export const register: Register = (on, options) => {
-  const explainMode: ExplainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
+  const explainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
   const transcriptMode = options.transcript === 'unfold' || options.transcript === 'inline' ? options.transcript : 'compact'
   // What each background output file held at the last poll, for the calls still polled.
@@ -268,6 +277,12 @@ export const register: Register = (on, options) => {
     parsed.set(id, entry)
     if (parsed.size > PARSED_MAX) parsed.delete(parsed.keys().next().value!)
     return entry
+  }
+  // Whether the `explain` option finds the call worth asking Haiku about, from its breakdown.
+  const isWorthAsking = (call: BashCall) => {
+    if (explainMode !== 'complex') return explainMode === 'always'
+    const { steps } = analysis(call.id, call.command)
+    return countSteps(steps) >= 3 || steps.some(s => s.nested.length > 0) || call.command.length > 160
   }
 
   // Where relative paths in the output are read from.
@@ -365,11 +380,7 @@ export const register: Register = (on, options) => {
           isOpen: c => opened.includes(c.id),
           askingIds: await read($, asking),
           keys: () => ({}),
-          toggle: async c => {
-            const isOpening = !opened.includes(c.id)
-            await update($, inlineOpened, flip(c.id))
-            if (isOpening) explainCall($, c, explainMode)
-          },
+          toggle: toggler($, id => update($, inlineOpened, flip(id)), c => opened.includes(c.id), isWorthAsking),
           toggleFull: id => update($, full, flip(id)),
           copy: copier($, e.surface),
           openAgent: agentOpener($),
@@ -499,7 +510,7 @@ export const register: Register = (on, options) => {
       // compact and unfold show Haiku's summary under the row, read without opening anything, and
       // the pane's newest card is open: both ask now. Inline with the pane hidden, the summary and
       // the lines are read in an open card only, and the card asks when it is first opened.
-      if (transcriptMode !== 'inline' || (await read($, paneShown))) explainCall($, call, explainMode)
+      if (transcriptMode !== 'inline' || (await read($, paneShown))) explainCall($, call, isWorthAsking(call))
     } catch {
       // The pane is a view: whatever fails here, the command still runs.
     }
@@ -913,11 +924,7 @@ export const register: Register = (on, options) => {
       keys,
       // A card opened here asks Haiku, the first time, when the tool.call hook did not (the pane
       // hidden in the inline mode).
-      toggle: async call => {
-        const isOpening = !isOpen(call)
-        await update($, toggled, flip(call.id))
-        if (isOpening) explainCall($, call, explainMode)
-      },
+      toggle: toggler($, id => update($, toggled, flip(id)), isOpen, isWorthAsking),
       toggleFull: id => update($, full, flip(id)),
       copy: copier($, e.surface),
       openAgent: agentOpener($),
@@ -925,10 +932,15 @@ export const register: Register = (on, options) => {
 
     // Inline: a card can be open here without a press: the newest, by default, and one folded by
     // hand once a newer command takes the top. With the pane hidden when its command started, nothing
-    // asked: the cards drawn open ask now, once each. Not the desktop's minimized pane, which draws no
-    // card; compact and unfold asked at the start.
-    if (transcriptMode === 'inline' && e.props.placement !== 'widget')
-      for (const call of list) if (isOpen(call)) explainCall($, call, explainMode)
+    // asked: the cards drawn open ask now, once each, while the pane is the one in front (a tab
+    // behind another is not read). Not the desktop's minimized pane, which draws no card; compact and
+    // unfold asked at the start.
+    if (transcriptMode === 'inline' && e.props.placement !== 'widget') {
+      const askedIds = await read($, asked)
+      const unasked = list.filter(c => isOpen(c) && c.ai === null && !askedIds.includes(c.id) && isWorthAsking(c))
+      const isInFront = unasked.length > 0 && (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isShown)
+      if (isInFront) for (const call of unasked) explainCall($, call, true)
+    }
 
     const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
 
