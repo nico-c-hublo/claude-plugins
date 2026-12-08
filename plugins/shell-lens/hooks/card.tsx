@@ -7,6 +7,7 @@ import { linkPaths } from './paths'
 import { render, type Line } from './screen'
 import { breakLine, countSteps, details, pretty, type Joiner, type Row, type Step } from './shell'
 
+// The elements a card draws with, the same in the pane and in the transcript.
 export type CardElements = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Code' | 'Link' | 'Progress'>
 
 // A command read: its steps, its lines each with the step it runs (null when it cannot be laid out
@@ -46,6 +47,8 @@ export type CardContext = {
     fullIds: string[]
     keys: (call: BashCall, hotkey: string) => { plain?: true; hotkey?: string }
   }
+  // What the card's buttons do: fold or open it, show its whole output, copy the command, open
+  // the subagent's conversation.
   actions: {
     toggle: (call: BashCall) => unknown
     toggleFull: (id: string) => unknown

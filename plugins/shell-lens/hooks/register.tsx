@@ -19,7 +19,9 @@ const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
 // The fences a reply's Copy button goes under: shell, or no language named.
 const SHELL_FENCES = new Set(['', 'bash', 'sh', 'zsh', 'shell', 'console', 'fish'])
-// The calls, the subagents' labels and the history kept with the conversation are history.ts's.
+
+// The state the hooks read and write here. The calls, the subagents' labels and the history kept
+// with the conversation are history.ts's: it declares those atoms and alone writes them.
 const toggled = atom({ plugin: 'shell-lens', key: 'toggled' } as const, [])
 const full = atom({ plugin: 'shell-lens', key: 'full' } as const, [])
 const tick = atom({ plugin: 'shell-lens', key: 'tick' } as const, 0)
