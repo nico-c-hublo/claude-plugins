@@ -70,6 +70,17 @@ test('a failed command shows its exit code and output', async ($, on) => {
   await ui.unmount()
 })
 
+test('a failure whose text gives no exit code says it is not known', async ($, on) => {
+  setUp(on, () => ({ isError: true, result: undefined, text: 'The command failed in a new way' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'cat nope', description: 'Print a missing file' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^exit \?$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /failed in a new way/ })).toBeTruthy()
+  await ui.unmount()
+})
+
 test('older commands fold to one line, and open on a press', async ($, on) => {
   setUp(on, command => ({ result: { stdout: `out of ${command}\n`, stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })

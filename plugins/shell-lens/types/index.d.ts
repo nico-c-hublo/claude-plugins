@@ -13,7 +13,9 @@ export type BashCall = {
   startedAt: number
   endedAt: number | null
   status: CallStatus
-  exitCode: number | null
+  // null while it runs and when no code applies (it succeeded, was denied or went to the
+  // background); 'unknown' when it failed and its error text did not give the code.
+  exitCode: number | 'unknown' | null
   // The tail of what it printed, escape sequences kept (the pane replays them).
   stdout: string
   stderr: string
