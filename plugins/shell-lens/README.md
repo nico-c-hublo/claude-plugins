@@ -25,13 +25,24 @@ Output arrives when the command ends: Claude Code gives a mod no stream of a run
 
 ## Use
 
-The pane opens when a session starts in a terminal at least 144 columns wide, or 110 if you opened it with `/shell-lens` before and have not closed it since; in a narrower terminal it waits until the terminal widens or you open it. `/shell-lens` opens it at any width, docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise, and opens it again after you close it. `/shell-lens full` opens it over the whole window: each line of code then always has its explanation beside it, and output lines wrap instead of being cut at the edge. `Esc` puts it back beside the transcript.
+| Command or key | What it does |
+| --- | --- |
+| `/shell-lens` | Opens the pane beside the transcript, or again after you close it. |
+| `/shell-lens full` | Opens it over the whole window. `Esc` puts it back. |
+| `/shell-lens close` | Closes it. |
+| `/shell-lens settings` | Lists its options, each with the `/config` line that changes it. |
+| `/shell-lens help` | Lists these commands and the keys. |
+| `Ctrl+X Tab` | Moves the keyboard to the pane: the arrows scroll, `c` copies the open command, `o` shows its full output, `x` collapses it, `b` goes back to the main conversation from a subagent's view, `Esc` gives the keyboard back. |
 
-While commands run and the pane is closed (or behind another pane), the status line under the prompt counts them: `◐ 2 running`. In the desktop app, the pane minimized shows the running count and the newest command, with its status and time. `Ctrl+X Tab` moves the keyboard to it; the arrows scroll; `Esc` gives the keyboard back. While it has the keyboard, the open card nearest the top answers `c` (copy the command), `o` (full output, or back to the last lines) and `x` (collapse); its buttons show their keys (`c: Copy command`). In a subagent's view, `b` goes back to the main conversation. Copying says whether it worked.
+What `/shell-lens` prints is for you alone: none of it goes to Claude.
+
+The pane opens when a session starts in a terminal at least 144 columns wide, or 110 if you opened it with `/shell-lens` before and have not closed it since; in a narrower terminal it waits until the terminal widens or you open it. `/shell-lens` opens it at any width, docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise. Over the whole window, each line of code always has its explanation beside it, and output lines wrap instead of being cut at the edge.
+
+While commands run and the pane is closed (or behind another pane), the status line under the prompt counts them: `◐ 2 running`. In the desktop app, the pane minimized shows the running count and the newest command, with its status and time. While the pane has the keyboard, the open card nearest the top answers `c`, `o` (full output, or back to the last lines) and `x`; its buttons show their keys (`c: Copy command`). Copying says whether it worked. The empty pane names these commands, so they are there to find before the first command runs.
 
 ## Options
 
-Set them with `/plugin`, on the plugin's page.
+Set them in `/config`, where each has a row (`shell-lens.openAtStart`, `shell-lens.explain`, `shell-lens.transcript`, `shell-lens.outputLines`), or in one line: `/config shell-lens.transcript=inline`. `/shell-lens settings` lists their values and those lines. They are on the plugin's page in `/plugin` too. A change takes effect at once: the plugin reloads with it.
 
 | Option | Default | What it does |
 | --- | --- | --- |
@@ -70,7 +81,7 @@ npx -p typescript tsc -p plugins/shell-lens
 
 `claude plugin test` runs the tests but checks no types: `tsc` type-checks the hooks (`register.tsx` included), the state contract in `types/` and the tests. It reads the types Claude Code writes to `.claude-plugin/types/` (ignored by git) when it loads the plugin from this folder; in a fresh clone or worktree, start one session with `claude --plugin-dir plugins/shell-lens` first.
 
-`hooks/shell.ts` reads the shell, `hooks/glossary.ts` holds the command and flag explanations (add the tools you use there), `hooks/screen.ts` is the terminal emulator, `hooks/explain.ts` writes the question to Haiku and reads its answer, `hooks/paths.ts` finds the file paths in the output, `hooks/outcome.ts` turns the Bash tool's result into the call's status, exit code, output and note, `hooks/format.ts` writes durations, `hooks/history.ts` keeps the calls and the history saved with the conversation (it alone writes them), `hooks/card.tsx` draws one call's card, open or folded, from the call and a context that holds everything it reads, and `hooks/register.tsx` holds the hooks: what each event does, Haiku's requests, and the pane's layout around the cards.
+`hooks/shell.ts` reads the shell, `hooks/glossary.ts` holds the command and flag explanations (add the tools you use there), `hooks/screen.ts` is the terminal emulator, `hooks/explain.ts` writes the question to Haiku and reads its answer, `hooks/paths.ts` finds the file paths in the output, `hooks/outcome.ts` turns the Bash tool's result into the call's status, exit code, output and note, `hooks/format.ts` writes durations, `hooks/command.ts` reads `/shell-lens`'s argument and writes what it prints, `hooks/history.ts` keeps the calls and the history saved with the conversation (it alone writes them), `hooks/card.tsx` draws one call's card, open or folded, from the call and a context that holds everything it reads, and `hooks/register.tsx` holds the hooks: what each event does, Haiku's requests, and the pane's layout around the cards.
 
 The engine reads a hooks module before it runs it, and two of its rules shape how the code is split. A state atom is read and written only in the file that declares it, so each module declares the atoms it uses. A function that another file calls with `$` is a `function` declaration, not an arrow function, because past an import the engine follows `$` only into declarations.
 

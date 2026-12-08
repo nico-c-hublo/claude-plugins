@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock, test, type TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 // The pane, against an engine that runs each Bash call by answering a canned result.
@@ -936,6 +936,66 @@ test('/shell-lens full asks for the whole window; /shell-lens alone does not', a
   expect(placements).toEqual(['full', undefined])
   expect((opened as { text?: string }).text).toMatch(/Esc puts it back/)
 })
+
+const runShellLens = async ($: Parameters<TestBody>[0], args: string) =>
+  (await $.command.run({ command: 'shell-lens', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as never)) as {
+    text?: string
+    isTextDisplayOnly?: true
+  }
+
+test('/shell-lens close closes the pane; help and an unknown argument print the usage and open nothing', async ($, on) => {
+  const { placements } = setUp(on, ok)
+  const closed: string[] = []
+  on('ui.close', (_, e) => {
+    closed.push((e as { id: string }).id)
+    return { value: undefined }
+  })
+  on('ui.panes', () => ({ value: [] }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  placements.length = 0
+
+  expect((await runShellLens($, 'close')).text).toBe('Bash pane closed. /shell-lens opens it again.')
+  expect(closed).toEqual(['shell-lens'])
+
+  const help = await runShellLens($, 'help')
+  const unknown = await runShellLens($, 'hide')
+  expect(help.text).toMatch(/\/shell-lens close +close it/)
+  expect(unknown.text).toMatch(/^Unknown argument: hide\n\/shell-lens +open the Bash pane/)
+  expect(placements).toEqual([])
+})
+
+test('/shell-lens settings lists its own /config rows; what it prints is for the person alone', async ($, on) => {
+  setUp(on, ok)
+  on('config.list', () => ({
+    value: [
+      { key: 'theme', label: 'Theme', kind: 'choice', value: 'dark', provider: { plugin: 'engine', tier: 'core' }, isLocked: false },
+      { key: 'shell-lens.explain', label: 'Model explanation', kind: 'choice', value: 'always', options: ['complex', 'always', 'off'], provider: { plugin: 'shell-lens', tier: 'user' }, isLocked: false },
+    ] as never,
+  }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const settings = await runShellLens($, 'settings')
+  expect(settings.text).toMatch(/Model explanation: always\n {2}\/config shell-lens\.explain=complex\|always\|off/)
+  expect(settings.text).not.toMatch(/Theme/)
+  expect(settings.isTextDisplayOnly).toBe(true)
+  expect((await runShellLens($, '')).isTextDisplayOnly).toBe(true)
+})
+
+for (const surface of SURFACES) {
+  test(`${surface}: the empty pane says how to reach its commands; the terminal's names its keys`, async ($, on) => {
+    setUp(on, ok)
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: /\/shell-lens settings: its options/ })).toBeTruthy()
+    expect(Boolean(await ui.find({ type: 'Text', text: /Ctrl\+X Tab/ }))).toBe(surface === 'terminal')
+    await ui.unmount()
+
+    await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+    const filled = await $.ui.mount({ ...PANE, surface })
+    expect(await filled.find({ type: 'Text', text: /\/shell-lens settings/ })).toBeFalsy()
+    await filled.unmount()
+  })
+}
 
 for (const surface of SURFACES) {
   test(`${surface}: over the whole window, a narrow pane still puts each line beside what it does`, async ($, on) => {
