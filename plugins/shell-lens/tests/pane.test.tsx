@@ -1082,6 +1082,39 @@ test('a command still running when the conversation closed comes back without a 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ text: /^Running:/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /Its result was not kept/ })).toBeTruthy()
+  // Neither failed nor succeeded: its own icon, a neutral tone, and no time (it never ended here).
+  expect((await ui.find({ type: 'Text', text: /^\?$/ }))?.props).toMatchObject({ color: 'inactive' })
+  expect(await ui.find({ type: 'Text', text: /^✗$/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /^—$/ })).toBeTruthy()
+  expect(((await ui.find({ key: 'head-old1' }))?.props as { label?: string }).label).toBe('Wait · —')
+  const red = (await ui.findAll({})).filter(el => {
+    const props = el.props as { color?: string; borderColor?: string }
+    return props.color === 'error' || props.borderColor === 'error'
+  })
+  expect(red).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('a history saved before the unknown status existed still resumes, its cut-off commands without a result', async ($, on) => {
+  setUp(on, ok)
+  const resume = restored(on)
+  const cutOff = 'Its result was not kept: the conversation closed while it ran.'
+  const call = (id: string, status: string, endedAt: number | null, note = '') => ({
+    id, agentId: null, description: `Command ${id}`, command: `echo ${id}`, startedAt: 500, endedAt, status,
+    exitCode: status === 'ok' ? 0 : null, stdout: '', stderr: '', note, backgroundPath: null, ai: null,
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  // Older versions kept the history under these same tags: a command still running at the close as
+  // it was, or, once resumed, as failed with the cut-off note.
+  const kept = [call('a', 'ok', 900), call('b', 'running', null), call('c', 'error', 500, cutOff)]
+  Object.assign(resume, { calls: { shape: 'calls-2', value: [] }, saved: { shape: 'saved-1', value: { calls: kept, agents: {} } } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^3 commands · all agents · newest first$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Command a$/ })).toBeTruthy()
+  expect(((await ui.find({ key: 'head-b' }))?.props as { label?: string }).label).toBe('Command b · —')
+  expect(((await ui.find({ key: 'head-c' }))?.props as { label?: string }).label).toBe('Command c · —')
+  expect(await ui.findAll({ type: 'Text', text: /^\?$/ })).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: /^✗$/ })).toBeFalsy()
   await ui.unmount()
 })
 
