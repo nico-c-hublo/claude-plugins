@@ -2,7 +2,7 @@
 
 A live pane beside the transcript that shows every shell command Claude and its subagents run, laid out so you can follow along.
 
-![shell-lens: the pane beside the transcript, a delete flagged, a subagent's commands, and inline mode](demo/shell-lens.gif)
+![shell-lens: the pane beside the transcript, a delete flagged, a subagent's commands, and inline mode](https://raw.githubusercontent.com/nico-c-hublo/claude-plugins/main/demos/shell-lens/shell-lens.gif)
 
 For each command, newest first:
 

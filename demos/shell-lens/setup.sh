@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # Builds the throwaway project the demo is recorded in. Run again to reset it.
 set -euo pipefail
-DEMO_DIR="${DEMO_DIR:-/tmp/acme-api}"
+DEMO_DIR="${SHELL_LENS_DEMO_DIR:-/tmp/acme-api}"
+MARKER=.shell-lens-demo
+# Delete only a folder this script made: it leaves a marker file in it.
+if [ -e "$DEMO_DIR" ] && [ ! -f "$DEMO_DIR/$MARKER" ]; then
+  echo "$DEMO_DIR exists and is not a shell-lens demo project: not deleting it." >&2
+  exit 1
+fi
 rm -rf "$DEMO_DIR"
 mkdir -p "$DEMO_DIR"/{src/routes,logs/archive,dist/assets,.cache/tsc}
 cd "$DEMO_DIR"
+touch "$MARKER"
 
 cat > package.json <<'JSON'
 { "name": "acme-api", "version": "1.4.2", "scripts": { "build": "tsc -p .", "start": "node dist/server.js" } }
@@ -40,6 +47,7 @@ head -c 900000 /dev/zero | tr '\0' 'x' > dist/assets/vendor.js
 head -c 1600000 /dev/zero | tr '\0' 'x' > .cache/tsc/buildinfo.json
 
 cat > .gitignore <<'TXT'
+.shell-lens-demo
 dist/
 .cache/
 logs/

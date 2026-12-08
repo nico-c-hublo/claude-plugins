@@ -1,4 +1,4 @@
-# Title cards between the scenes. Run from this folder: vhs cards.tape
+# Title cards between the scenes. Run from this folder: vhs card-intro.tape
 Output out/card-intro.mp4
 Set Shell bash
 Set FontSize 22

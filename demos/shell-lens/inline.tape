@@ -11,7 +11,9 @@ Set TypingSpeed 35ms
 
 Hide
 Type "./setup.sh >/dev/null && ./claude.sh inline" Enter
-Sleep 4s
+# First run: the trust dialog, where Down picks "Yes". Already trusted: Down and Enter on an empty prompt do nothing.
+Wait+Screen@60s /trust this folder|effort/
+Sleep 500ms
 Down Enter
 # The pane stays closed (openAtStart off), so the transcript has the full width.
 Wait+Screen@30s /effort/
@@ -40,7 +42,7 @@ Type "ow would I run that myself? Just give me the command."
 Sleep 600ms
 Enter
 Hide
-Wait+Screen@120s /Copy/
+Wait+Screen@120s /\[ Copy \]/
 Sleep 4s
 Show
 Sleep 5s
