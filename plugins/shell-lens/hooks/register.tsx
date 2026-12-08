@@ -120,11 +120,18 @@ const patching =
     list.map(call => (call.id === id ? { ...call, ...change(call) } : call))
 
 // Every change to the calls is kept with the conversation as well, merged with what came back.
-const change = async ($: StateDollar, fn: (list: BashCall[]) => BashCall[]) => {
-  const list = await update($, calls, fn)
-  const kept = await read($, saved)
-  const labels = { ...kept.agents, ...(await read($, agents)) }
-  await update($, saved, () => compact(merge(kept.calls, list), labels), { lasts: 'transcript' })
+// Changes go one at a time: `update` retries each value on its own, not the calls and their kept
+// copy together, so two at once (a result, a background poll, Haiku's lines) could otherwise write
+// the older list last.
+let changing: Promise<unknown> = Promise.resolve()
+const change = ($: StateDollar, fn: (list: BashCall[]) => BashCall[]): Promise<void> => {
+  const run = changing.then(async () => {
+    const list = await update($, calls, fn)
+    const labels = await read($, agents)
+    await update($, saved, kept => compact(merge(kept.calls, list), { ...kept.agents, ...labels }), { lasts: 'transcript' })
+  })
+  changing = run.catch(() => undefined)
+  return run
 }
 
 // The call a transcript row stands for, as the pane keeps it; null once it is gone from the list.
