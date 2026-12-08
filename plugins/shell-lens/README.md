@@ -2,6 +2,8 @@
 
 A live pane beside the transcript that shows every shell command Claude and its subagents run, laid out so you can follow along.
 
+![shell-lens: the pane beside the transcript, a delete flagged, a subagent's commands, and inline mode](demo/shell-lens.gif)
+
 For each command, newest first:
 
 - **What it is for**: the agent's own description, which subagent ran it (`⑂` with its type, and its task once open; Claude's own commands carry no tag), how long it took, and its exit code.

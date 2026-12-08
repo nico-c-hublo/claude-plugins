@@ -1,0 +1,13 @@
+# Title cards between the scenes. Run from this folder: vhs cards.tape
+Output out/card-inline.mp4
+Set Shell bash
+Set FontSize 22
+Set Width 1600
+Set Height 900
+Set Padding 24
+Set WindowBar Colorful
+Hide
+Type "./card.sh 'Or right in the transcript' 'Each command drawn as its card, in place of its row.' ''" Enter
+Sleep 1s
+Show
+Sleep 3.5s
