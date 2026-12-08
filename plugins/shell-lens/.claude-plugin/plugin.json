@@ -1,6 +1,6 @@
 {
-  "name": "bash-lens",
-  "version": "0.7.0",
+  "name": "shell-lens",
+  "version": "0.8.0",
   "author": {
     "name": "nico-c-hublo"
   },
@@ -10,7 +10,7 @@
     "openAtStart": {
       "type": "boolean",
       "title": "Open the pane at start",
-      "description": "Open the Bash pane when a session starts. Off: open it with /bash-lens.",
+      "description": "Open the Bash pane when a session starts. Off: open it with /shell-lens.",
       "default": true
     },
     "explain": {

@@ -21,8 +21,8 @@
       "description": "Vets a plugin, extension, mod, agent skill, MCP server or package for malware, backdoors and data leakage before you install it, without running any of it."
     },
     {
-      "name": "bash-lens",
-      "source": "./plugins/bash-lens",
+      "name": "shell-lens",
+      "source": "./plugins/shell-lens",
       "description": "A live pane of every shell command Claude and its subagents run: what it is for, the command laid out to read, each step explained, and its output as the terminal would show it."
     }
   ]
