@@ -32,12 +32,9 @@ type BashRecord = Partial<BuiltinToolResults['Bash']>
 
 const NONE = { exitCode: null, stdout: '', stderr: '', note: '', backgroundPath: null } as const
 
-// The file holding the whole output, when it was too large to come back inline. The caller reads it
-// and hands its text to outcome().
 export const persistedPath = (ran: BashRan): string | null => (ran.isError ? null : ran.result?.persistedOutputPath || null)
 
-// The call's new fields from its result. `persisted` is the text of the file persistedPath() named,
-// null when there was none or it could not be read. Output is whole: the caller keeps its tail.
+// Output is whole: the caller keeps its tail.
 export const outcome = (ran: BashRan, persisted: string | null): Outcome => {
   if (ran.deny !== undefined) return { ...NONE, status: 'denied', note: ran.deny }
   if (ran.isError) {

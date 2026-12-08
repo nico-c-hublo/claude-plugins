@@ -340,7 +340,6 @@ const toolRow = (id: string, command: string, tool = 'Bash') => ({
   props: { tool_use_id: id, tool, input: { command }, isRunning: false, isErrored: false, isInterrupted: false },
 }) as const
 
-// Every hover group named in a drawn tree.
 type Drawn = { hover?: { scope?: string }; children?: unknown[] }
 const scopes = (node: unknown): string[] => {
   if (typeof node !== 'object' || node === null) return []
@@ -873,7 +872,6 @@ for (const surface of SURFACES) {
   }
 }
 
-// The hotkeys a drawing gives its buttons, by button key.
 const hotkeys = async (ui: { findAll: (q: { type: string }) => Promise<{ props: unknown }[]> }) =>
   Object.fromEntries(
     (await ui.findAll({ type: 'Button' }))

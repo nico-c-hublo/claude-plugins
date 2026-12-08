@@ -6,18 +6,15 @@
 const DANGERS = ['delete', 'discard', 'rewrite', 'force', 'merge'] as const
 export type Danger = (typeof DANGERS)[number]
 
-// The graver of two dangers, by the order above: what one step shows when its command,
-// sub-commands and flags have several. (Across steps, the first destructive step wins.)
 export const worstDanger = (a: Danger | null, b: Danger | null): Danger | null =>
   a === null ? b : b === null ? a : DANGERS.indexOf(a) <= DANGERS.indexOf(b) ? a : b
 
-// A flag's explanation, or its explanation and danger when it is destructive.
 type Flag = string | { what: string; danger: Danger }
 // An entry's danger is a kind, or a rule that reads the words after the (sub-)command when only
 // some uses destroy something (git restore without --staged, dd with of=).
 type Entry = { what: string; danger?: Danger | ((args: string[]) => Danger | null); flags?: Record<string, Flag>; sub?: Record<string, Entry> }
 
-// Whether the words hold a flag, short ones bundled included (-n in -nd).
+// Bundled short flags count: -n in -nd.
 const has = (args: string[], ...flags: string[]): boolean =>
   args.some(a => flags.includes(a.split('=')[0]!) || flags.some(f => /^-[A-Za-z]$/.test(f) && /^-[A-Za-z]{2,}$/.test(a) && a.includes(f[1]!)))
 
@@ -35,10 +32,8 @@ const sizesOf = (args: string[]): string[] =>
     return (a === '--size' || /^-[a-rt-zA-Z]*s$/.test(a)) && args[i + 1] !== undefined ? [args[i + 1]!] : []
   })
 
-// What a simple command does, from the glossary: the line beside its code.
 export type Parts = { what: string; flags: string[]; danger: Danger | null }
 
-// An entry's danger, its rule applied to the words that follow it.
 const entryDanger = (e: Entry, args: string[]): Danger | null => (typeof e.danger === 'function' ? e.danger(args) : (e.danger ?? null))
 
 const flagWhat = (f: Flag): string => (typeof f === 'string' ? f : f.what)
@@ -243,15 +238,11 @@ G.pnpm!.sub!.nx = G.nx!
 G.pnpm!.sub!.exec = { what: 'run a local binary', sub: { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma! } }
 G.npx!.sub = { nx: G.nx!, tsc: G.tsc!, vitest: G.vitest!, prisma: G.prisma!, jest: G.jest! }
 
-// A command's name without its folder: /usr/bin/rm -> rm.
 export const basename = (cmd: string) => cmd.slice(cmd.lastIndexOf('/') + 1)
 
 // A redirection's stream number, then its operator: 2>, >>, <<-, &>, >&, <<< and the rest.
 export const REDIRECT = /^(\d*)(<<<|<<-?|>>|>&|<&|&>>|&>|>\||<>|>|<)/
 
-// Explains a simple command from its unquoted words: what it is and its sub-commands, then each
-// flag it knows, explained ("-r: in folders, recursively"), and the gravest danger of the command,
-// the sub-commands and the flags it matched.
 export const describeParts = (values: string[]): Parts => {
   const name = basename(values[0]!)
   const found = G[name]
@@ -264,7 +255,6 @@ export const describeParts = (values: string[]): Parts => {
   let pathDanger = entryDanger(entry, values.slice(1))
   const flagsSeen: string[] = []
   let flagTable: Record<string, Flag> = { ...entry.flags }
-  // Walk sub-commands (git stash pop), skipping the parent's flags and their values.
   for (let i = 1; i < values.length; i++) {
     const v = values[i]!
     if (v.startsWith('-')) {
@@ -289,13 +279,10 @@ export const describeParts = (values: string[]): Parts => {
   }
 }
 
-// A flag explained ("-r: in folders, recursively") with its danger; bundled short flags give one
-// each. Empty when the table does not know it.
 const explainFlag = (flag: string, table: Record<string, Flag>): { text: string; danger: Danger | null }[] => {
   const [key, val] = flag.includes('=') ? [flag.slice(0, flag.indexOf('=')), flag.slice(flag.indexOf('=') + 1)] : [flag, undefined]
   const f = table[key]
   if (f) return [{ text: `${key}: ${flagWhat(f)}${val ? ` ${val}` : ''}`, danger: flagDanger(f) }]
-  // Bundled short flags: -rn → -r, -n. Numeric (-5) → count.
   if (/^-\d+$/.test(key)) return [{ text: `${key}: ${key.slice(1)} of them`, danger: null }]
   if (/^-[A-Za-z]{2,}$/.test(key)) {
     const each = [...key.slice(1)].map(c => `-${c}`)

@@ -113,7 +113,6 @@ test('danger names the first destructive step, nested steps included', async () 
   expect(danger(explainScript('echo hi > notes.txt'))).toBe('REWRITE')
   expect(danger(explainScript('echo hi > /tmpfiles/notes.txt'))).toBe('REWRITE')
   expect(danger(explainScript('sudo sort data > "out file.txt"'))).toBe('REWRITE')
-  // Review of #49: forms the first rules missed.
   expect(danger(explainScript('cat ubuntu.iso > /dev/disk4'))).toBe('REWRITE')
   expect(danger(explainScript('dd if=ubuntu.iso of=/dev/sda bs=4M'))).toBe('REWRITE')
   expect(danger(explainScript('make >& build.log'))).toBe('REWRITE')
@@ -151,7 +150,6 @@ test('the safe forms of those commands raise no danger', async () => {
   expect(danger(explainScript('pnpm test > ${TMPDIR:-/tmp}/test.log'))).toBeNull()
   expect(danger(explainScript('pnpm test > /var/folders/xy/T/test.log'))).toBeNull()
   expect(danger(explainScript('cat <<EOF\nhi\nEOF'))).toBeNull()
-  // Review of #49: the safe neighbours of the forms it added.
   expect(danger(explainScript('dd if=disk.img of=/dev/stdout'))).toBeNull()
   expect(danger(explainScript('make >/dev/tty 2>&1'))).toBeNull()
   expect(danger(explainScript('make 3>&-'))).toBeNull()

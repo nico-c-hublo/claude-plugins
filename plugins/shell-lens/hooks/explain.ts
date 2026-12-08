@@ -16,7 +16,6 @@ export const EXPLAIN_SYSTEM =
   'Name anything destructive or that writes outside the project; ' +
   'say nothing of safety otherwise (no "read-only", "harmless" or "nothing is modified"). Plain text.'
 
-// The lines numbered from 1, as the rows of the pane count them from 0.
 export const lines = (command: string): string[] => pretty(command).split('\n').slice(0, MAX_LINES)
 
 export const prompt = (description: string, command: string): string => {
@@ -26,9 +25,8 @@ export const prompt = (description: string, command: string): string => {
   return `The agent's own description: ${description || '(none)'}\n\nCommand:\n${numbered.join('\n')}${more}`
 }
 
-// Haiku's answer: "0: …", the whole command in a line, then "3: text" (or "3." / "3)") per line of
-// code -> { summary, lines: { 2: 'text' } }. Lines without a number, or a number past the command's
-// lines, are dropped.
+// Haiku answers "0: …" for the whole command, then "N: text" (or "N." / "N)") per numbered line.
+// A line without a number, or past the command's lines, is dropped.
 export type Explained = { summary: string | null; lines: Record<number, string> }
 
 export const parse = (text: string, lineCount: number): Explained => {

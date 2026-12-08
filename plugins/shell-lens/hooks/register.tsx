@@ -31,11 +31,8 @@ const inlineOpened = atom({ plugin: 'shell-lens', key: 'inlineOpened' } as const
 const asking = atom({ plugin: 'shell-lens', key: 'asking' } as const, [])
 const asked = atom({ plugin: 'shell-lens', key: 'asked' } as const, [])
 
-// A list mapper that adds the id when it is missing and takes it out when it is there.
 const flip = (id: string) => (ids: string[]) => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
 
-// What the transcript adds under a Bash row or a folded run: the ▲ warnings, then Haiku's summary,
-// dim; nothing when there is neither. A row's summary lights up under the pointer (`group`).
 const marks = (
   { Box, Text }: Pick<Elements['terminal'], 'Box' | 'Text'>,
   flags: Uppercase<Danger>[],
@@ -57,8 +54,6 @@ const marks = (
     </Box>
   )
 
-// A card's buttons, the same in the pane and in the transcript. Its open/fold press: `press` flips the
-// call in the list of presses that place keeps, and a card it opens asks Haiku, once, if `isWorth`.
 const actionsFor = (
   $: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model' | 'ui'>,
   surface: UiCopyArgs['surface'],
@@ -83,22 +78,16 @@ const actionsFor = (
   },
 })
 
-// Whether the pane is drawn and in front: read again when a command starts and while one runs.
-const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
+const refreshPaneShown = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
   const pane = (await $.ui.panes()).find(p => p.id === PANE)
   const isShown = pane !== undefined && pane.isPlaced && pane.isShown
   if ((await read($, paneShown)) !== isShown) await update($, paneShown, () => isShown)
 }
 
-// Haiku's explanation of a call: its summary, for the transcript and the inline card, and its lines,
-// for the open card. Asked from the tool.call hook in the compact and unfold modes or while the pane
-// shows, from the open buttons of the pane and of the inline card, and, in the inline mode, from the
-// pane's drawing for the cards it draws open. The caller says whether the `explain` option finds the
-// call worth asking. Once per call: the call is claimed in `asked`, kept with the session's state so
-// a reload does not ask again, before the request goes, so two callers at once (a press and a redraw)
-// send one. A call that already holds Haiku's lines, as one a resume brought back may, is not asked.
-// The claim and the request come after the hook, the press or the drawing: none of them waits on the
-// model, and a drawing writes nothing.
+// Once per call: the call is claimed in `asked`, which outlives a reload, before the request goes,
+// so two callers at once (a press and a redraw) send one. A call a resume brought back may already
+// hold Haiku's lines. The claim and the request come after the hook, the press or the drawing that
+// asked: none of them waits on the model, and a drawing writes nothing.
 const explainCall = ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>, call: BashCall, isWorth: boolean) => {
   if (!isWorth || call.ai !== null) return
   $.clock.after(0, () => {
@@ -133,11 +122,9 @@ export const register: Register = (on, options) => {
   const explainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
   const transcriptMode = options.transcript === 'unfold' || options.transcript === 'inline' ? options.transcript : 'compact'
-  // What each background output file held at the last poll, for the calls still polled.
-  const seen = new Map<string, string>()
-  // Each call's breakdown, read once rather than on every redraw of the pane (a tick a second
-  // while something runs) or of the transcript's Bash rows. The least recently read go past
-  // PARSED_MAX. It starts over on a reload, as the module's variables do.
+  const polledText = new Map<string, string>()
+  // Read once rather than on every redraw of the pane (a tick a second while something runs) or of
+  // the transcript's Bash rows.
   const parsed = new Map<string, Breakdown & { command: string }>()
   const analysis = (id: string, command: string): Breakdown => {
     let entry = parsed.get(id)
@@ -151,14 +138,12 @@ export const register: Register = (on, options) => {
     if (parsed.size > PARSED_MAX) parsed.delete(parsed.keys().next().value!)
     return entry
   }
-  // Whether the `explain` option finds the call worth asking Haiku about, from its breakdown.
   const isWorthAsking = (call: BashCall) => {
     if (explainMode !== 'complex') return explainMode === 'always'
     const { steps } = analysis(call.id, call.command)
     return countSteps(steps) >= 3 || steps.some(s => s.nested.length > 0) || call.command.length > 160
   }
 
-  // Where relative paths in the output are read from.
   let cwd = '/'
 
   on('session.start', async ($, e, next) => {
@@ -172,28 +157,26 @@ export const register: Register = (on, options) => {
     // A reload runs this again and drops the requests in flight: no card goes on waiting for them.
     await update($, asking, () => [])
 
-    // Elapsed times move while something runs, and the status line hears whether the pane shows.
     $.clock.every(1_000, () => {
       void (async () => {
         const list = await live($)
         if (!list.some(c => c.status === 'running')) return
         await update($, tick, n => n + 1)
-        await checkPane($).catch(() => undefined)
+        await refreshPaneShown($).catch(() => undefined)
       })().catch(() => undefined)
     })
 
-    // A background command's output file, read again while it may still grow.
     $.clock.every(POLL_MS, () => {
       void (async () => {
         const now = await $.clock.now()
         const polled = (await live($)).filter(
           c => c.status === 'background' && c.backgroundPath && now - c.startedAt <= POLL_FOR_MS,
         )
-        for (const id of seen.keys()) if (!polled.some(c => c.id === id)) seen.delete(id)
+        for (const id of polledText.keys()) if (!polled.some(c => c.id === id)) polledText.delete(id)
         for (const call of polled) {
           const text = await $.fs.read(call.backgroundPath!).catch(() => null)
-          if (text === null || text === seen.get(call.id)) continue
-          seen.set(call.id, text)
+          if (text === null || text === polledText.get(call.id)) continue
+          polledText.set(call.id, text)
           await patch($, call.id, () => ({ stdout: tail(text), endedAt: now }))
         }
       })().catch(() => undefined)
@@ -213,7 +196,6 @@ export const register: Register = (on, options) => {
     }
   })
 
-  // While commands run and the pane is closed or behind another, the status line counts them.
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
     const list = await live($)
     const isShown = await read($, paneShown)
@@ -226,15 +208,11 @@ export const register: Register = (on, options) => {
     return next({ ...e, props: { ...e.props, text: rows.join('\n') } })
   }).catch(($, e, next) => next(e))
 
-  // Under each Bash row of the transcript, the engine's row kept: what it deletes or rewrites, and
-  // Haiku's line for the whole command once it is back. Under the pointer, the row and the call's
-  // card in the pane light together.
+  // Under the pointer, the row and the call's card in the pane light together.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.props.tool !== 'Bash') return next(e)
-    // Inline: the call's card in place of the row and its output, as the pane draws it, folded to
-    // its header by default, so the transcript does not scroll past whole cards while Claude works.
-    // Pressing the header opens it, and asks Haiku the first time; Collapse folds it again. A call
-    // gone from the list keeps the row.
+    // Inline cards start folded, so the transcript does not scroll past whole cards while Claude
+    // works. A call gone from the list keeps the row.
     if (transcriptMode === 'inline') {
       const { calls: all, labels } = await known($)
       const call = all.find(c => c.id === e.props.tool_use_id)
@@ -371,7 +349,7 @@ export const register: Register = (on, options) => {
       // is then drawn as a subagent's, unnamed, and the agent's next command looks it up again.
       if (agentId) await nameAgent($, agentId).catch(() => undefined)
       await add($, call)
-      await checkPane($).catch(() => undefined)
+      await refreshPaneShown($).catch(() => undefined)
       // compact and unfold show Haiku's summary under the row, read without opening anything, and
       // the pane's newest card is open: both ask now. Inline with the pane hidden, the summary and
       // the lines are read in an open card only, and the card asks when it is first opened.
@@ -403,8 +381,6 @@ export const register: Register = (on, options) => {
     await read($, tick)
     const now = await $.clock.now()
     const width = Math.max(20, e.props.bodyColumns)
-    // Over the whole window, code and its explanation always sit side by side, and output lines
-    // wrap rather than being cut at the edge.
     const isFullWindow = e.props.placement === 'full'
     const viewAgent = e.props.view.agentId
     const list = (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
@@ -440,8 +416,7 @@ export const register: Register = (on, options) => {
 
     const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
 
-    // The desktop app's minimized pane: what reads at a glance, where clicks may not reach. How many
-    // run, then the newest command with its status and time.
+    // The desktop app's minimized pane: what reads at a glance, where clicks may not reach.
     if (e.props.placement === 'widget') {
       const last = list[0]
       return (
@@ -478,8 +453,7 @@ export const register: Register = (on, options) => {
           : `${list.length} command${list.length === 1 ? '' : 's'} · ${who}${running > 0 ? ` · ${running} running` : ''} · newest first`}
       </Text>
     )
-    // The summary stays on top; the cards scroll under it. In a subagent's view, the way back
-    // beside it: the prompt's next Enter goes to that agent until the view moves back.
+    // In a subagent's view the prompt's next Enter goes to that agent: the way back stays in sight.
     return (
       <Box flexDirection="column" width={width}>
         {viewAgent ? (

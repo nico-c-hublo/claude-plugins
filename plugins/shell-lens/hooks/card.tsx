@@ -7,11 +7,8 @@ import { linkPaths } from './paths'
 import { render, type Line } from './screen'
 import { breakLine, countSteps, details, pretty, type Joiner, type Row, type Step } from './shell'
 
-// The elements a card draws with, the same in the pane and in the transcript.
 export type CardElements = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Code' | 'Link' | 'Progress'>
 
-// A command read: its steps, its lines each with the step it runs (null when it cannot be laid out
-// line by line), and the worst of what it deletes or rewrites.
 export type Breakdown = { steps: Step[]; rows: Row[] | null; danger: Uppercase<Danger> | null }
 
 // What a card needs from where it is drawn: the pane, or a Bash row of the transcript (inline mode).
@@ -21,34 +18,25 @@ export type CardContext = {
     width: number
     // Over the whole window: code and its explanation side by side, output lines wrapped.
     isFullWindow: boolean
-    // The output lines shown before Full output.
     outputLines: number
   }
-  // What the card reads beside the call.
   facts: {
     // The call's breakdown, read once by the caller and kept.
     analysis: (id: string, command: string) => Breakdown
-    // Where relative paths in the output are read from.
     cwd: string
     now: number
-    // agentId -> "type: description".
     labels: Record<string, string>
     // The subagent whose view the pane follows: its tag stays text there.
     viewAgent: string | null | undefined
-    // The calls whose Haiku answer is on its way: their open card says so under its header.
     askingIds: string[]
     // Haiku's one line for the whole command, under the header; the pane leaves it out.
     summaryOf?: (call: BashCall) => string
   }
-  // What the person opened, and the keys the card's buttons answer.
   person: {
     isOpen: (call: BashCall) => boolean
-    // The calls showing their whole output rather than the tail.
     fullIds: string[]
     keys: (call: BashCall, hotkey: string) => { plain?: true; hotkey?: string }
   }
-  // What the card's buttons do: fold or open it, show its whole output, copy the command, open
-  // the subagent's conversation.
   actions: {
     toggle: (call: BashCall) => unknown
     toggleFull: (id: string) => unknown
@@ -60,7 +48,6 @@ export type CardContext = {
 // A call's card in the pane and its row in the transcript light together under the pointer.
 export const scope = (id: string) => `shell-lens:${id}`.slice(0, 64)
 
-// What a folded row and the desktop's minimized pane call a command: its description, else its first line.
 export const titleOf = (call: BashCall) => call.description || call.command.split('\n')[0]!
 
 export const ICON: Record<CallStatus, string> = { running: '◐', ok: '✓', error: '✗', denied: '⊘', background: '↻', unknown: '?' }
@@ -73,8 +60,6 @@ export const TONE: Record<CallStatus, string> = {
   unknown: 'inactive',
 }
 
-// A card's note: the deny reason in red, a missing result dim (no tone), an interruption or a
-// timeout in yellow.
 const NOTE_TONE: Record<CallStatus, string | undefined> = {
   running: 'warning',
   ok: 'warning',
@@ -84,14 +69,12 @@ const NOTE_TONE: Record<CallStatus, string | undefined> = {
   unknown: undefined,
 }
 
-// A failure's exit code on its header; `exit ?` when its text did not say.
 const exitOf = (call: BashCall) => {
   if (call.exitCode === 'unknown') return 'exit ?'
   if (call.exitCode === null || call.exitCode === 0) return null
   return `exit ${call.exitCode}`
 }
 
-// How long a call took, or has run so far; a call whose end is unknown has no time to show.
 export const timeOf = (call: BashCall, now: number) => (call.status === 'unknown' ? '—' : elapsed((call.endedAt ?? now) - call.startedAt))
 
 // Beside the code, a joiner is said only where its operator does not speak for itself.
@@ -102,10 +85,8 @@ const OP: Record<Joiner, string> = { first: '', and: '&& ', or: '|| ', then: '',
 // having taken its longest line, up to CODE_SHARE of the card; under the code otherwise.
 const MIN_TEXT = 30
 const CODE_SHARE = 0.55
-// Between the code and what it does, when they sit side by side.
 const GAP = 2
 
-// The fallback's links between steps, when the code cannot be annotated line by line.
 const JOIN_TEXT: Record<Joiner, string> = {
   first: '',
   and: '↓ only if that succeeded (&&)',
@@ -115,7 +96,6 @@ const JOIN_TEXT: Record<Joiner, string> = {
   background: '↓ in the background (&), and at once',
 }
 
-// A line of output in its colours; the file paths in it are links that open the file.
 const spans = ({ Text, Link }: CardElements, isFullWindow: boolean, cwd: string) => (line: Line) =>
   line.length === 0 ? (
     <Text> </Text>
@@ -170,7 +150,6 @@ const explanation = (Text: CardElements['Text'], s: Step, lead = '', ai?: string
   return [what, ...(more ? [<Text dimColor>{more}</Text>] : [])]
 }
 
-// Steps nested in a line ($(…), bash -c, xargs, find -exec, wrappers), under it and one notch in.
 const nestedRows = (els: CardElements, items: Step[], pad: number): RenderChildren[] => {
   const { Box, Text } = els
   return items.flatMap(s => [
@@ -184,10 +163,7 @@ const nestedRows = (els: CardElements, items: Step[], pad: number): RenderChildr
   ])
 }
 
-// The laid-out command, each line with what it does: beside it where the text keeps MIN_TEXT
-// columns, under it otherwise. Lines that run nothing (do, done, a heredoc body) stay together as one block. Code
-// is never cut: a line wider than its column goes on under itself, in the column, broken at a
-// space or after a slash.
+// Code is never cut: a line wider than its column goes on under itself, in the column.
 const annotated = (els: CardElements, { width, isFullWindow }: CardContext['layout'], rows: Row[], ai: BashCall['ai']) => {
   const { Box, Text, Code } = els
   // The card's border and padding take four columns, the gap between code and text two.
@@ -247,7 +223,6 @@ const haiku = (Text: CardElements['Text'], command: string, ai: Record<number, s
     ))
 }
 
-// One row, shared by the open and the folded card: status, time, who, what, and what went wrong.
 const header = (call: BashCall, { els, facts, actions }: CardContext) => {
   const { Box, Text, Button } = els
   const { toggle, openAgent } = actions
@@ -382,8 +357,6 @@ const output = (call: BashCall, { els, layout, facts, person, actions }: CardCon
   return rows
 }
 
-// A call's card, as the pane draws it and, in the inline transcript mode, in place of its row: its
-// header alone when folded; open, the command laid out with what each line does, and its output.
 export const card = (call: BashCall, ctx: CardContext) => {
   const { els, layout, facts, person, actions } = ctx
   const { Box, Text, Button, Code } = els
@@ -397,8 +370,7 @@ export const card = (call: BashCall, ctx: CardContext) => {
   }
   const { steps: breakdown, rows } = facts.analysis(call.id, call.command)
   const isSimple = countSteps(breakdown) === 1 && breakdown[0]!.notes.length === 0
-  // The fallback: the code, then its steps apart, joined in words.
-  const apart = (
+  const fallback = (
     <Box flexDirection="column">
       <Code source={pretty(call.command)} language="bash" />
       {isSimple ? (
@@ -418,7 +390,7 @@ export const card = (call: BashCall, ctx: CardContext) => {
       {facts.askingIds.includes(call.id) && <Text dimColor>✦ asking Haiku…</Text>}
       {call.agentId !== null && <Text color="suggestion" wrap="truncate-end">{`⑂ ${facts.labels[call.agentId] ?? 'subagent'}`}</Text>}
       {summary !== '' && <Text dimColor wrap="truncate-end">{`✦ ${summary}`}</Text>}
-      {rows !== null ? <Box flexDirection="column">{annotated(els, layout, rows, call.ai)}</Box> : apart}
+      {rows !== null ? <Box flexDirection="column">{annotated(els, layout, rows, call.ai)}</Box> : fallback}
       {rows === null && call.ai !== null && (
         <Box flexDirection="column" marginTop={1}>
           <Text dimColor>Explained by Haiku</Text>
