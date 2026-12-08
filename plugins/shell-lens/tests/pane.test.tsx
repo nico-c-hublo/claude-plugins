@@ -435,6 +435,20 @@ for (const surface of SURFACES) {
   })
 }
 
+test('compact: drawing the pane asks nothing the command start did not', async ($, on) => {
+  const { clock, asked } = setUp(on, ok, '0: count the TODOs under src')
+  paneIs(on, false)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+  await clock.settle()
+  expect(asked).toHaveLength(1)
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await clock.settle()
+  await pane.unmount()
+  expect(asked).toHaveLength(1)
+})
+
 // Compact, the default: the group stays one line, with what its Bash calls have to say under it.
 for (const surface of SURFACES) {
   test(`${surface}: compact: a group with a Bash call that deletes stays folded, the flag under its line`, async ($, on) => {
@@ -570,6 +584,30 @@ for (const surface of SURFACES) {
     expect(asked).toHaveLength(1)
     expect(await pane.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
     await pane.unmount()
+  })
+
+  test(`${surface}: inline: a pane shown after its newest command started asks Haiku for that open card`, INLINE, async ($, on) => {
+    const { clock, asked } = setUp(on, ok, '0: count the TODOs under src\n1: enter the folder')
+    paneIs(on, false)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    await clock.settle()
+    expect(asked).toHaveLength(0)
+    // Minimized on the desktop app, the pane draws no card: nothing is asked.
+    const widget = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface })
+    await clock.settle()
+    await widget.unmount()
+    expect(asked).toHaveLength(0)
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    expect(await pane.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+    await pane.unmount()
+    // Drawn again: no second request.
+    const again = await $.ui.mount({ ...PANE, surface })
+    await clock.settle()
+    await again.unmount()
+    expect(asked).toHaveLength(1)
   })
 
   test(`${surface}: inline, the pane shown: Haiku is asked when the command starts`, INLINE, async ($, on) => {

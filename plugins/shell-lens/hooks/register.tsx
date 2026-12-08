@@ -200,9 +200,10 @@ const checkPane = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
   if ((await read($, paneShown)) !== isShown) await update($, paneShown, () => isShown)
 }
 
-// The calls Haiku was asked about, so none is asked twice: a card opened again, or opened in the
-// pane and in the transcript both. The oldest go past PARSED_MAX, more than the calls kept. It starts
-// over on a reload; a call that already holds Haiku's lines is not asked again either.
+// The calls already weighed for Haiku, asked about or found not worth it, so none is asked twice (a
+// card opened again, opened in the pane and in the transcript both, or drawn open in the pane at every
+// redraw) and none is parsed again to weigh it. The oldest go past PARSED_MAX, more than the calls
+// kept. It starts over on a reload; a call that already holds Haiku's lines is not asked again either.
 const asked = new Set<string>()
 
 type ExplainMode = 'complex' | 'always' | 'off'
@@ -216,12 +217,14 @@ const isWorthAsking = (command: string, mode: ExplainMode) => {
 
 // Haiku's explanation of a call: its summary, for the transcript and the inline card, and its lines,
 // for the open card. Asked once per call, from the tool.call hook in the compact and unfold modes or
-// while the pane shows, and from the open buttons of the pane and of the inline card. After the hook
-// or the press, so neither the command nor the press waits on the model.
+// while the pane shows, from the open buttons of the pane and of the inline card, and, in the inline
+// mode, from the pane's drawing for the cards it draws open. After the hook, the press or the
+// drawing, so none of them waits on the model.
 const explainCall = ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>, call: BashCall, mode: ExplainMode) => {
-  if (asked.has(call.id) || call.ai !== null || !isWorthAsking(call.command, mode)) return
+  if (asked.has(call.id) || call.ai !== null) return
   asked.add(call.id)
   if (asked.size > PARSED_MAX) asked.delete(asked.values().next().value!)
+  if (!isWorthAsking(call.command, mode)) return
   $.clock.after(0, () => {
     void (async () => {
       await update($, asking, ids => [...ids, call.id])
@@ -919,6 +922,13 @@ export const register: Register = (on, options) => {
       copy: copier($, e.surface),
       openAgent: agentOpener($),
     })
+
+    // Inline: a card can be open here without a press: the newest, by default, and one folded by
+    // hand once a newer command takes the top. With the pane hidden when its command started, nothing
+    // asked: the cards drawn open ask now, once each. Not the desktop's minimized pane, which draws no
+    // card; compact and unfold asked at the start.
+    if (transcriptMode === 'inline' && e.props.placement !== 'widget')
+      for (const call of list) if (isOpen(call)) explainCall($, call, explainMode)
 
     const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
 
