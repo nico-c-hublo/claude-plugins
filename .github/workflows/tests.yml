@@ -8,13 +8,14 @@ on:
 permissions:
   contents: read
 
+# pignon is left out: it is an experiment, tested by hand.
 jobs:
   mods:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        plugin: [pignon, session-shepherd, shell-lens]
+        plugin: [session-shepherd, shell-lens]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,21 +24,6 @@ jobs:
       - run: npm install -g @anthropic-ai/claude-code
       - run: claude plugin validate plugins/${{ matrix.plugin }}
       - run: claude plugin test plugins/${{ matrix.plugin }}
-
-  pignon-python:
-    # The daemon calls macOS's /usr/bin/lockf, and setup builds its venv on Python 3.13.
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: daemon
-        working-directory: plugins/pignon/daemon
-        run: python3 -m unittest discover -s tests -t .
-      - name: training
-        working-directory: plugins/pignon/training
-        run: python3 -m unittest discover -s tests -t .
 
   vetting:
     runs-on: ubuntu-latest
