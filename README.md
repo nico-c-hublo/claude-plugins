@@ -1,6 +1,8 @@
 # claude-plugins
 
-Claude Code plugins (mods and skills) by nico-c-hublo, published as one marketplace. Each plugin lives in its own folder under `plugins/`, with a README of its own.
+[![Sphinx: comprehension-checked](https://img.shields.io/badge/Sphinx-comprehension--checked-6f42c1)](#comprehension-checked-with-sphinx)
+
+Claude Code plugins (mods and skills) by nico-c-hublo, published as one marketplace: route each prompt to the right model, vet plugins and MCP servers for malware before installing them, watch every shell command Claude runs, and name sessions after their topic. Each plugin lives in its own folder under `plugins/`, with a README of its own.
 
 | Plugin | What it does |
 | --- | --- |
@@ -44,3 +46,7 @@ Check a plugin from its folder:
 claude plugin validate plugins/<plugin>
 claude plugin test plugins/<plugin>
 ```
+
+## Comprehension-checked with Sphinx
+
+Every push to this repository, on any branch, passes through [Sphinx](https://github.com/parthh01/sphinx): before Git sends the change, its author answers questions about what it does, and the push goes through only on correct answers. The policy is in [`.sphinxconfig`](.sphinxconfig). A pushed commit that passed carries a `sphinx/understanding` status on GitHub, such as "Sphinx stamped · 2 questions, 2 first try".
