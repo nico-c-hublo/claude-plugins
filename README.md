@@ -49,4 +49,4 @@ claude plugin test plugins/<plugin>
 
 ## Comprehension-checked with Sphinx
 
-Every push to this repository, on any branch, passes through [Sphinx](https://github.com/parthh01/sphinx): before Git sends the change, its author answers questions about what it does, and the push goes through only on correct answers. The policy is in [`.sphinxconfig`](.sphinxconfig). A pushed commit that passed carries a `sphinx/understanding` status on GitHub, such as "Sphinx stamped · 2 questions, 2 first try".
+Every push to this repository, on any branch, passes through [Sphinx](https://github.com/parthh01/sphinx): before Git sends the change, its author answers questions about what it does, and the push goes through only on correct answers. The policy is in [`.sphinxconfig`](.sphinxconfig). A pushed commit that passed carries a `sphinx/understanding` status on GitHub, such as "Sphinx stamped · 2 questions, 2 first try", and each pull request shows a **Sphinx** check with the result for its latest commit.
