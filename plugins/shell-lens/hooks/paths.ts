@@ -28,7 +28,9 @@ const normalize = (abs: string) => {
   return `/${out.join('/')}`
 }
 
-export const fileHref = (path: string, cwd: string) => `file://${encodeURI(normalize(path.startsWith('/') ? path : `${cwd}/${path}`))}`
+export const resolve = (path: string, from: string) => normalize(path.startsWith('/') ? path : `${from}/${path}`)
+
+export const fileHref = (path: string, cwd: string) => `file://${encodeURI(resolve(path, cwd))}`
 
 export const linkPaths = (text: string, cwd: string): Piece[] => {
   const pieces: Piece[] = []
