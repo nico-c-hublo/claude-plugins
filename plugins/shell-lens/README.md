@@ -10,7 +10,7 @@ The pane lists the last 40 commands, newest first. The newest is open as a card;
 
 ### A command's card
 
-**Header**: the agent's description of the command, the subagent that ran it (`⑂` with its type; Claude's own commands have no tag), its duration and its exit code.
+**Header**: the agent's description of the command (without one, its first line, past any leading `cd`: the folder is named before a `$` only when it is not the one the command started in), the subagent that ran it (`⑂` with its type; Claude's own commands have no tag), its duration and its exit code.
 
 **The command, each line explained**
 
@@ -170,6 +170,7 @@ npx -p typescript tsc -p plugins/shell-lens
 | `hooks/explain.ts` | Writes the question to Haiku and reads its answer. |
 | `hooks/paths.ts` | Finds file paths in the output. |
 | `hooks/outcome.ts` | Turns the Bash tool's result into status, exit code, output and note. |
+| `hooks/title.ts` | Names a call's row: its description, or its first command past the leading `cd`s. |
 | `hooks/format.ts` | Writes durations. |
 | `hooks/command.ts` | Reads `/shell-lens`'s argument and writes what it prints. |
 | `hooks/history.ts` | Keeps the calls and the saved history (the only writer). |

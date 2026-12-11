@@ -22,7 +22,8 @@ const SAVED_CALL = SAVED_SIZE / 2
 // the engine follows $ past an import into those alone.
 
 // Change the tag when BashCall's fields change: a reload then starts from an empty list. A value added
-// to a field's type needs no new tag, but older code draws a newer status with no icon.
+// to a field's type needs no new tag, but older code draws a newer status with no icon. Nor does an
+// optional field the code reads with a fallback.
 const calls = atom({ plugin: 'shell-lens', key: 'calls' } as const, [], { shape: 'calls-2' })
 const saved = atom({ plugin: 'shell-lens', key: 'saved' } as const, { calls: [], agents: {} }, { shape: 'saved-1' })
 const agents = atom({ plugin: 'shell-lens', key: 'agents' } as const, {})

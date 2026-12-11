@@ -3,12 +3,13 @@ import type { CoreEngineInterface, Elements, Register, StateDollar, UiCopyArgs }
 
 import type { BashCall } from '../types'
 import { ARGUMENT_HINT, CLOSED, COMMAND, DESCRIPTION, openedText, settingsText, subcommand, unknownText, USAGE, type Subcommand } from './command'
-import { card, ICON, scope, timeOf, titleOf, TONE, type Breakdown, type CardContext } from './card'
+import { card, ICON, scope, timeOf, TONE, type Breakdown, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
 import { add, allCalls, callFor, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
 import { outcome, persistedPath } from './outcome'
 import { annotate, countSteps, explainScript, firstDanger } from './shell'
+import { titleOf } from './title'
 
 const PANE = 'shell-lens'
 const TITLE = 'Bash'
@@ -338,11 +339,15 @@ export const register: Register = (on, options) => {
     const id = e.tool_use_id
     const agentId = e.agentId ?? null
     const startedAt = await $.clock.now()
+    // Read inside the hook, it is a subagent's own folder; on the main conversation, wherever an
+    // earlier cd that stayed inside the project left the shell.
+    const ranInDir = await $.session.cwd().catch(() => cwd)
     const call: BashCall = {
       id,
       agentId,
       description: e.description ?? '',
       command: e.command,
+      cwd: ranInDir,
       startedAt,
       endedAt: null,
       status: 'running',
@@ -443,7 +448,7 @@ export const register: Register = (on, options) => {
                 <Text dimColor>{timeOf(last, now)}</Text>
               </Box>
               <Box flexGrow={1} flexShrink={1}>
-                <Text wrap="truncate-end">{titleOf(last)}</Text>
+                <Text wrap="truncate-end">{titleOf(last, cwd)}</Text>
               </Box>
             </Box>
           )}

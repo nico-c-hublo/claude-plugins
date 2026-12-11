@@ -6,6 +6,7 @@ import type { Danger } from './glossary'
 import { linkPaths } from './paths'
 import { render, type Line } from './screen'
 import { breakLine, countSteps, details, pretty, type Joiner, type Row, type Step } from './shell'
+import { joinTitle, PROMPT, ranIn, titleParts } from './title'
 
 export type CardElements = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Code' | 'Link' | 'Progress'>
 
@@ -47,8 +48,6 @@ export type CardContext = {
 
 // A call's card in the pane and its row in the transcript light together under the pointer.
 export const scope = (id: string) => `shell-lens:${id}`.slice(0, 64)
-
-export const titleOf = (call: BashCall) => call.description || call.command.split('\n')[0]!
 
 export const ICON: Record<CallStatus, string> = { running: '◐', ok: '✓', error: '✗', denied: '⊘', background: '↻', unknown: '?' }
 export const TONE: Record<CallStatus, string> = {
@@ -225,7 +224,8 @@ const header = (call: BashCall, { els, facts, actions }: CardContext) => {
   const { Box, Text, Button } = els
   const { toggle, openAgent } = actions
   const time = timeOf(call, facts.now)
-  const title = titleOf(call)
+  const parts = titleParts(call, facts.cwd)
+  const title = joinTitle(parts)
   // Only a subagent's command is tagged: Claude's own are the default. The type alone here,
   // its task in the open card.
   const agentType = call.agentId ? (facts.labels[call.agentId] ?? 'subagent').split(': ')[0]! : null
@@ -243,7 +243,8 @@ const header = (call: BashCall, { els, facts, actions }: CardContext) => {
   const what = [
     <Box flexGrow={1} flexShrink={1}>
       <Text bold wrap="truncate-end">
-        {title}
+        {parts.dir !== null && <Text dimColor>{`${parts.dir}${PROMPT}`}</Text>}
+        {parts.text}
       </Text>
     </Box>,
     ...(exit !== null
@@ -317,7 +318,7 @@ const output = (call: BashCall, { els, layout, facts, person, actions }: CardCon
   const out = render(call.stdout)
   const err = render(call.stderr)
   const isFull = person.fullIds.includes(call.id)
-  const toSpans = spans(els, layout.isFullWindow, facts.cwd)
+  const toSpans = spans(els, layout.isFullWindow, ranIn(call, facts.cwd))
   const rows: RenderChildren[] = []
   const section = (title: string, lines: Line[], tone?: string) => {
     if (lines.length === 0) return

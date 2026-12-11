@@ -7,6 +7,9 @@ export type BashCall = {
   agentId: string | null
   description: string
   command: string
+  // The folder its command started in: a subagent's own, else the session's, where an earlier cd
+  // may have left it. Absent in a history kept before 0.13.1.
+  cwd?: string
   startedAt: number
   endedAt: number | null
   status: CallStatus

@@ -135,6 +135,51 @@ test('a folded command is one row: destructive mark, failed exit, subagent type,
   await ui.unmount()
 })
 
+test('with no description, the title steps over a leading cd and names its folder only when it is another', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'cd /repo\ngit status --short\necho ok' })
+  await $.tool.call({ tool: 'Bash', command: 'cd /repo/apps/front && npm test' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^git status --short$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^apps\/front \$ $/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^apps\/front \$ npm test$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^cd \/repo$/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('each call keeps the folder it ran in: a later move of the shell changes no earlier row, and links follow it', async ($, on) => {
+  setUp(on, command => ({ result: { stdout: command.endsWith('npm test') ? 'src/main.ts:3 failed\n' : '', stderr: '', interrupted: false } }))
+  let shellDir = '/repo'
+  on('session.cwd', () => ({ value: shellDir }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'cd /repo\nls' })
+  shellDir = '/repo/apps'
+  await $.tool.call({ tool: 'Bash', command: 'cd /repo/apps && npm test' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^ls$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^npm test$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /\$ $/ })).toBeFalsy()
+  const links = await ui.findAll({ type: 'Link' })
+  expect(links.map(l => (l.props as { href: string }).href)).toEqual(['file:///repo/apps/src/main.ts'])
+  await ui.unmount()
+})
+
+test('a call whose folder cannot be read is read against the session folder', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  on('session.cwd', () => {
+    throw new Error('no folder')
+  })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'cd /repo/apps && npm test' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^apps \$ npm test$/ })).toBeTruthy()
+  await ui.unmount()
+})
+
 test("a subagent's open command names its task", async ($, on) => {
   setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -1275,7 +1320,7 @@ test("a background command's output file is read again every 2 seconds, for 30 m
 
 // Smaller things on the open card.
 
-test('file paths in the output are links to the file, read from the session folder', async ($, on) => {
+test('file paths in the output are links to the file, read from the folder the command ran in', async ($, on) => {
   setUp(on, () => ({ result: { stdout: 'src/app.ts:12:3 error\nsee https://example.com/a.ts\n', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Bash', command: 'tsc', description: 'Type-check' })
