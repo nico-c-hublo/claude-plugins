@@ -1,0 +1,110 @@
+{
+  "cwd": "/work/app",
+  "calls": [
+    {
+      "id": "toolu_haiku",
+      "agentId": null,
+      "description": "Show the files of the last non-merge commits",
+      "command": "git log --oneline -20 | grep -v Merge | awk '{print $1}' | xargs -n1 git show --stat",
+      "cwd": "/work/app",
+      "startedAt": 1766000050000,
+      "endedAt": 1766000051200,
+      "status": "ok",
+      "exitCode": null,
+      "stdout": "commit 1a2b3c4\n src/parse.ts | 12 ++++++------\n 1 file changed, 6 insertions(+), 6 deletions(-)\n",
+      "stderr": "",
+      "note": "",
+      "backgroundPath": null,
+      "ai": {
+        "0": "lists the last 20 commits, one line each",
+        "2": "keeps each commit's hash"
+      }
+    },
+    {
+      "id": "toolu_running",
+      "agentId": null,
+      "description": "Build the app",
+      "command": "npm run build",
+      "cwd": "/work/app",
+      "startedAt": 1766000055000,
+      "endedAt": null,
+      "status": "running",
+      "exitCode": null,
+      "stdout": "",
+      "stderr": "",
+      "note": "",
+      "backgroundPath": null,
+      "ai": null
+    },
+    {
+      "id": "toolu_multi",
+      "agentId": null,
+      "description": "Rebase on main and run the tests",
+      "command": "cd /work/app\ngit fetch origin\ngit rebase origin/main\nnpm test -- --run",
+      "cwd": "/work/app",
+      "startedAt": 1766000040000,
+      "endedAt": 1766000048000,
+      "status": "ok",
+      "exitCode": null,
+      "stdout": "\u001b[32m✓\u001b[0m 42 tests passed\n",
+      "stderr": "",
+      "note": "",
+      "backgroundPath": null,
+      "ai": null
+    },
+    {
+      "id": "toolu_failed",
+      "agentId": null,
+      "description": "Read the missing config",
+      "command": "cat config/missing.json",
+      "cwd": "/work/app",
+      "startedAt": 1766000030000,
+      "endedAt": 1766000030100,
+      "status": "error",
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "cat: config/missing.json: No such file or directory\n",
+      "note": "",
+      "backgroundPath": null,
+      "ai": null
+    },
+    {
+      "id": "toolu_agent",
+      "agentId": "agent_explore",
+      "description": "Find where arguments are parsed",
+      "command": "grep -rn \"parseArgs\" src",
+      "cwd": "/work/app",
+      "startedAt": 1766000020000,
+      "endedAt": 1766000020300,
+      "status": "ok",
+      "exitCode": null,
+      "stdout": "src/cli.ts:12:export const parseArgs = (argv: string[]) => {\n",
+      "stderr": "",
+      "note": "",
+      "backgroundPath": null,
+      "ai": null
+    },
+    {
+      "id": "toolu_delete",
+      "agentId": null,
+      "description": "Remove the old build",
+      "command": "rm -rf dist",
+      "cwd": "/work/app",
+      "startedAt": 1766000010000,
+      "endedAt": 1766000010200,
+      "status": "ok",
+      "exitCode": null,
+      "stdout": "",
+      "stderr": "",
+      "note": "",
+      "backgroundPath": null,
+      "ai": null
+    }
+  ],
+  "agents": {
+    "agent_explore": "Explore: Find the argument parser"
+  },
+  "view": {},
+  "outputLines": 15,
+  "now": 1766000060000
+}

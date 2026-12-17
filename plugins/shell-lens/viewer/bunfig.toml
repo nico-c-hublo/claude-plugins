@@ -1,0 +1,7 @@
+# card.tsx's JSX, run from source by bun test: see build.ts.
+jsx = "react"
+jsxFactory = "h"
+jsxFragment = "Fragment"
+
+[test]
+preload = ["./tests/setup.ts"]

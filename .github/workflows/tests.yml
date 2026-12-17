@@ -25,6 +25,28 @@ jobs:
       - run: claude plugin validate plugins/${{ matrix.plugin }}
       - run: claude plugin test plugins/${{ matrix.plugin }}
 
+  shell-lens-viewer:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/shell-lens/viewer
+    steps:
+      - uses: actions/checkout@v4
+      # The version that built the committed bundle: another may write it differently.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: plugins/shell-lens/viewer/.tool-versions
+      # The tests run the bundle under node too; Ink needs 22 or newer.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: bun test
+      - name: The committed bundle is a fresh build
+        run: |
+          bun run build
+          git diff --exit-code -- viewer.js || { echo '::error::viewer.js is stale: run "bun run build" in plugins/shell-lens/viewer and commit it.'; exit 1; }
+
   vetting:
     runs-on: ubuntu-latest
     steps:

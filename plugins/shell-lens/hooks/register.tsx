@@ -3,12 +3,12 @@ import type { CoreEngineInterface, Elements, Register, StateDollar, UiCopyArgs }
 
 import type { BashCall } from '../types'
 import { ARGUMENT_HINT, CLOSED, COMMAND, DESCRIPTION, openedText, settingsText, subcommand, unknownText, USAGE, type Subcommand } from './command'
-import { card, ICON, scope, timeOf, TONE, type Breakdown, type CardContext } from './card'
+import { breakdowns, card, EMPTY_HINT, ICON, isOpenIn, pane, scope, timeOf, TONE, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
 import { add, allCalls, callFor, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
 import { outcome, persistedPath } from './outcome'
-import { annotate, countSteps, explainScript, firstDanger } from './shell'
+import { countSteps } from './shell'
 import { titleOf } from './title'
 
 const PANE = 'shell-lens'
@@ -19,7 +19,6 @@ const PARSED_MAX = 2 * KEEP_CALLS
 const ASKED_MAX = 2 * KEEP_CALLS
 const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
-const EMPTY_HINT = '/shell-lens full: the whole window · /shell-lens settings: its options'
 const SHELL_FENCES =new Set(['', 'bash', 'sh', 'zsh', 'shell', 'console', 'fish'])
 
 // The state the hooks read and write here. The calls, the subagents' labels and the history kept
@@ -145,21 +144,8 @@ export const register: Register = (on, options) => {
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
   const transcriptMode = options.transcript === 'unfold' || options.transcript === 'inline' ? options.transcript : 'compact'
   const polledText = new Map<string, string>()
-  // Read once rather than on every redraw (a tick a second while something runs); starts over on a
-  // reload, as the module's variables do.
-  const parsed = new Map<string, Breakdown & { command: string }>()
-  const analysis = (id: string, command: string): Breakdown => {
-    let entry = parsed.get(id)
-    parsed.delete(id)
-    if (!entry || entry.command !== command) {
-      const steps = explainScript(command)
-      entry = { command, steps, rows: annotate(command), danger: firstDanger(steps) }
-    }
-    // Set again, so the map's order is the order last read: its first key is the least recent.
-    parsed.set(id, entry)
-    if (parsed.size > PARSED_MAX) parsed.delete(parsed.keys().next().value!)
-    return entry
-  }
+  // Starts over on a reload, as the module's variables do.
+  const analysis = breakdowns(PARSED_MAX)
   const isWorthAsking = (call: BashCall) => {
     if (explainMode !== 'complex') return explainMode === 'always'
     const { steps } = analysis(call.id, call.command)
@@ -398,23 +384,7 @@ export const register: Register = (on, options) => {
     const isFullWindow = e.props.placement === 'full'
     const viewAgent = e.props.view.agentId
     const list = (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
-    const running = list.filter(c => c.status === 'running').length
-    const newest = list[0]?.id
-    const isOpen = (call: BashCall) => (call.id === newest) !== flipped.includes(call.id)
-    // The open card nearest the top answers c, o and x while the pane holds the keyboard. One
-    // card only: two buttons of a plugin on one hotkey, the later wins. It draws them as
-    // "c: Copy command", so the keys show; the other open cards keep plain buttons.
-    const keyed = list.find(isOpen)?.id
-    const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})
-    const ctx: CardContext = {
-      els: { Box, Text, Button, Code, Link, Progress },
-      layout: { width, isFullWindow, outputLines },
-      facts: { analysis, cwd, now, labels, viewAgent, askingIds },
-      person: { isOpen, fullIds, keys },
-      // A card opened here asks Haiku, the first time, when the tool.call hook did not (the pane
-      // hidden in the inline mode).
-      actions: actionsFor($, e.surface, id => update($, toggled, flip(id)), isOpen, isWorthAsking),
-    }
+    const isOpen = isOpenIn(list, flipped)
 
     // Inline, a card can be open without a press, and nothing asked if the pane was hidden when its
     // command started: ask now, while the pane is in front. A minimized pane draws no card.
@@ -425,11 +395,10 @@ export const register: Register = (on, options) => {
       if (isInFront) for (const call of unasked) explainCall($, call, true)
     }
 
-    const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
-
     // The desktop app's minimized pane: what reads at a glance, where clicks may not reach.
     if (e.props.placement === 'widget') {
       const last = list[0]
+      const running = list.filter(c => c.status === 'running').length
       return (
         <Box flexDirection="column" width={width}>
           <Text dimColor wrap="truncate-end">
@@ -455,48 +424,22 @@ export const register: Register = (on, options) => {
         </Box>
       )
     }
-    const summary = (
-      <Text dimColor wrap="truncate-end">
-        {list.length === 0
-          ? viewAgent
-            ? `No shell commands from ${who} yet.`
-            : 'No shell commands yet. They show here as Claude and its subagents run them.'
-          : `${list.length} command${list.length === 1 ? '' : 's'} · ${who}${running > 0 ? ` · ${running} running` : ''} · newest first`}
-      </Text>
-    )
-    // In a subagent's view the prompt's next Enter goes to that agent: the way back stays in sight.
-    return (
-      <Box flexDirection="column" width={width}>
-        {viewAgent ? (
-          <Box flexDirection="row" gap={2}>
-            <Box flexGrow={1} flexShrink={1}>
-              {summary}
-            </Box>
-            <Box flexShrink={0}>
-              <Button
-                key="back"
-                label="Back to main"
-                plain
-                hotkey="b"
-                onPress={async () => {
-                  const shown = await $.ui.view({})
-                  if (shown.deny) $.ui.toast(`Not back: ${shown.deny}`)
-                }}
-              />
-            </Box>
-          </Box>
-        ) : (
-          summary
-        )}
-        {list.length === 0 && !viewAgent && (
-          <Text dimColor>{e.surface === 'terminal' ? `Ctrl+X Tab: its keys · ${EMPTY_HINT}` : EMPTY_HINT}</Text>
-        )}
-        {list.length > 0 && (
-          <Box flexDirection="column" overflowY="scroll">
-            {list.map(call => card(call, ctx))}
-          </Box>
-        )}
-      </Box>
-    )
+    return pane({
+      els: { Box, Text, Button, Code, Link, Progress },
+      layout: { width, isFullWindow, outputLines },
+      facts: { analysis, cwd, now, labels, viewAgent, askingIds },
+      person: { isOpen, fullIds },
+      actions: {
+        // A card opened here asks Haiku, the first time, when the tool.call hook did not (the pane
+        // hidden in the inline mode).
+        ...actionsFor($, e.surface, id => update($, toggled, flip(id)), isOpen, isWorthAsking),
+        back: async () => {
+          const shown = await $.ui.view({})
+          if (shown.deny) $.ui.toast(`Not back: ${shown.deny}`)
+        },
+      },
+      calls: list,
+      hint: e.surface === 'terminal' ? `Ctrl+X Tab: its keys · ${EMPTY_HINT}` : EMPTY_HINT,
+    })
   })
 }
