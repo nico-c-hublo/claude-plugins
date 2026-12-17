@@ -11,15 +11,13 @@ import { screen, type ViewerState } from '../src/view'
 import fixture from './fixture.json'
 
 const STATE = fixture as ViewerState
-// A minute after the fixture's first command started: the running one has run 5 seconds.
-const NOW = 1_766_000_060_000
 const ESCAPES = /\x1b\[[0-9;]*m|\x1b\]8;;[^\x07]*\x07/g
 const ID = { haiku: 'toolu_haiku', running: 'toolu_running', multi: 'toolu_multi', failed: 'toolu_failed', agent: 'toolu_agent', delete: 'toolu_delete' }
 
 const raw = (state: ViewerState, columns: number, open: 'newest' | 'all' = 'newest') => {
   // The newest card is open by default: flipping the others opens them.
   const flippedIds = open === 'all' ? state.calls.slice(1).map(c => c.id) : []
-  return renderToString(screen(state, { columns, now: NOW, person: { flippedIds, fullIds: [] } }), { columns })
+  return renderToString(screen(state, { columns, now: state.now, person: { flippedIds, fullIds: [] } }), { columns })
 }
 const draw = (state: ViewerState, columns: number, open?: 'newest' | 'all') => raw(state, columns, open).replace(ESCAPES, '')
 
@@ -109,7 +107,8 @@ test('shell is coloured by token: keywords, built-ins, strings, variables, comme
   ])
 })
 
-test('resizing the terminal redraws at the new width', async () => {
+// The app in a terminal of 100 by 60 that keeps each frame it is sent.
+const live = (state: ViewerState) => {
   const stdout = Object.assign(new EventEmitter(), {
     columns: 100,
     rows: 60,
@@ -120,14 +119,24 @@ test('resizing the terminal redraws at the new width', async () => {
       return true
     },
   })
-  const app = render(el(App, { state: only(ID.multi) }), { stdout: stdout as never, debug: true, interactive: true, patchConsole: false })
-  const last = () => stdout.frames.at(-1)!.replace(ESCAPES, '')
+  const app = render(el(App, { state }), { stdout: stdout as never, debug: true, interactive: true, patchConsole: false })
+  return { stdout, app, last: () => stdout.frames.at(-1)!.replace(ESCAPES, '') }
+}
+
+test('resizing the terminal redraws at the new width', async () => {
+  const { stdout, app, last } = live(only(ID.multi))
   expect(last()).toMatch(/git fetch origin +git fetch: download remote commits/)
   stdout.columns = 40
   stdout.emit('resize')
   await new Promise(done => setTimeout(done, 50))
   expect(last()).not.toMatch(/git fetch origin +git fetch/)
   expect(last()).toMatch(/│ {6}git fetch: download remote/)
+  app.unmount()
+})
+
+test("elapsed times count from the mod's clock, not this machine's", () => {
+  const { app, last } = live(only(ID.running))
+  expect(last()).toMatch(/◐ +5\.0s Build the app/)
   app.unmount()
 })
 
@@ -143,6 +152,7 @@ describe('the bundle', () => {
       expect(text).toContain('▲ DELETE')
       expect(text).toContain('⑂ Explore')
       expect(text).toMatch(/lists the last 20 commits, one line each ✦/)
+      expect(text).toMatch(/◐ +5\.0s Build the app/)
     })
   }
 

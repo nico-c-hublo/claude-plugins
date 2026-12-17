@@ -13,7 +13,7 @@ const DEFAULT_COLUMNS = 80
 const readState = (path: string): ViewerState => {
   const state = JSON.parse(readFileSync(path, 'utf8')) as Partial<ViewerState>
   if (!Array.isArray(state.calls)) throw new Error(`${path}: no calls list`)
-  return { cwd: '/', agents: {}, view: {}, outputLines: 15, ...state, calls: state.calls }
+  return { cwd: '/', agents: {}, view: {}, outputLines: 15, now: Date.now(), ...state, calls: state.calls }
 }
 
 const main = (args: string[]) => {

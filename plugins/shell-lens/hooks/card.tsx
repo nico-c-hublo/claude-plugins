@@ -12,9 +12,24 @@ export type CardElements = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' 
 
 export type Breakdown = { steps: Step[]; rows: Row[] | null; danger: Uppercase<Danger> | null }
 
-export const breakdownOf = (command: string): Breakdown => {
+const breakdownOf = (command: string): Breakdown => {
   const steps = explainScript(command)
   return { steps, rows: annotate(command), danger: firstDanger(steps) }
+}
+
+// Each call's breakdown, read once rather than on every redraw (a tick a second while one runs),
+// and again only if its command changed. Holds the `max` read last.
+export const breakdowns = (max: number) => {
+  const parsed = new Map<string, Breakdown & { command: string }>()
+  return (id: string, command: string): Breakdown => {
+    let entry = parsed.get(id)
+    parsed.delete(id)
+    if (!entry || entry.command !== command) entry = { command, ...breakdownOf(command) }
+    // Set again, so the map's order is the order last read: its first key is the least recent.
+    parsed.set(id, entry)
+    if (parsed.size > max) parsed.delete(parsed.keys().next().value!)
+    return entry
+  }
 }
 
 // What a card needs from where it is drawn: the pane, or a Bash row of the transcript (inline mode).

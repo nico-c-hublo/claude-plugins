@@ -15262,6 +15262,16 @@ var PROMPT = " $ ", LEADING_CD = /^[ \t]*cd(?:[ \t]+((?:'[^']*'|"(?:\\.|[^"\\])*
 var breakdownOf = (command) => {
   let steps = explainScript(command);
   return { steps, rows: annotate(command), danger: firstDanger(steps) };
+}, breakdowns = (max) => {
+  let parsed = /* @__PURE__ */ new Map;
+  return (id, command) => {
+    let entry = parsed.get(id);
+    if (parsed.delete(id), !entry || entry.command !== command)
+      entry = { command, ...breakdownOf(command) };
+    if (parsed.set(id, entry), parsed.size > max)
+      parsed.delete(parsed.keys().next().value);
+    return entry;
+  };
 }, scope = (id) => `shell-lens:${id}`.slice(0, 64), ICON = { running: "◐", ok: "✓", error: "✗", denied: "⊘", background: "↻", unknown: "?" }, TONE = {
   running: "warning",
   ok: "success",
@@ -15736,46 +15746,35 @@ var THEME = {
 }, elements = { Box: Box2, Text: Text2, Button, Code, Link, Progress };
 
 // viewer/src/view.ts
-var parsed = /* @__PURE__ */ new Map, analysis = (id, command) => {
-  let kept = parsed.get(id);
-  if (kept?.command === command)
-    return kept;
-  let entry = { command, ...breakdownOf(command) };
-  return parsed.set(id, entry), entry;
-}, none = () => {
+var analysis = breakdowns(80), none = () => {
   return;
-}, screen = (state, { columns, now, person }) => {
-  for (let id of parsed.keys())
-    if (!state.calls.some((c) => c.id === id))
-      parsed.delete(id);
-  return pane({
-    els: elements,
-    layout: { width: columns, isFullWindow: !1, outputLines: state.outputLines },
-    facts: { analysis, cwd: state.cwd, now, labels: state.agents, viewAgent: state.view.agentId, askingIds: [] },
-    person: { isOpen: isOpenIn(state.calls, person.flippedIds), fullIds: person.fullIds },
-    actions: { toggle: none, toggleFull: none, copy: none, openAgent: none, back: none },
-    calls: state.calls,
-    hint: EMPTY_HINT
-  });
-};
+}, screen = (state, { columns, now, person }) => pane({
+  els: elements,
+  layout: { width: columns, isFullWindow: !1, outputLines: state.outputLines },
+  facts: { analysis, cwd: state.cwd, now, labels: state.agents, viewAgent: state.view.agentId, askingIds: [] },
+  person: { isOpen: isOpenIn(state.calls, person.flippedIds), fullIds: person.fullIds },
+  actions: { toggle: none, toggleFull: none, copy: none, openAgent: none, back: none },
+  calls: state.calls,
+  hint: EMPTY_HINT
+});
 
 // viewer/src/app.ts
 var person = { flippedIds: [], fullIds: [] }, App2 = ({ state }) => {
-  let { columns, rows } = use_window_size_default(), [now, setNow] = $useState(Date.now()), isRunning = state.calls.some((c) => c.status === "running");
+  let { columns, rows } = use_window_size_default(), [receivedAt] = $useState(Date.now), [now, setNow] = $useState(state.now), isRunning = state.calls.some((c) => c.status === "running");
   return $useEffect(() => {
     if (!isRunning)
       return;
-    let timer = setInterval(() => setNow(Date.now()), 1000);
+    let timer = setInterval(() => setNow(state.now + Date.now() - receivedAt), 1000);
     return () => clearInterval(timer);
-  }, [isRunning]), $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, screen(state, { columns, now, person }));
-}, drawOnce = (state, columns) => screen(state, { columns, now: Date.now(), person });
+  }, [isRunning, state.now, receivedAt]), $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, screen(state, { columns, now, person }));
+}, drawOnce = (state, columns) => screen(state, { columns, now: state.now, person });
 
 // viewer/src/main.ts
 var USAGE = "Usage: viewer.js <state.json>", DEFAULT_COLUMNS = 80, readState = (path) => {
   let state = JSON.parse(readFileSync2(path, "utf8"));
   if (!Array.isArray(state.calls))
     throw Error(`${path}: no calls list`);
-  return { cwd: "/", agents: {}, view: {}, outputLines: 15, ...state, calls: state.calls };
+  return { cwd: "/", agents: {}, view: {}, outputLines: 15, now: Date.now(), ...state, calls: state.calls };
 }, main = (args) => {
   let path = args[0];
   if (path === void 0 || path === "--help")

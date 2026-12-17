@@ -3,7 +3,7 @@ import type { CoreEngineInterface, Elements, Register, StateDollar, UiCopyArgs }
 
 import type { BashCall } from '../types'
 import { ARGUMENT_HINT, CLOSED, COMMAND, DESCRIPTION, openedText, settingsText, subcommand, unknownText, USAGE, type Subcommand } from './command'
-import { breakdownOf, card, EMPTY_HINT, ICON, isOpenIn, pane, scope, timeOf, TONE, type Breakdown, type CardContext } from './card'
+import { breakdowns, card, EMPTY_HINT, ICON, isOpenIn, pane, scope, timeOf, TONE, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
 import { add, allCalls, callFor, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
@@ -144,18 +144,8 @@ export const register: Register = (on, options) => {
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
   const transcriptMode = options.transcript === 'unfold' || options.transcript === 'inline' ? options.transcript : 'compact'
   const polledText = new Map<string, string>()
-  // Read once rather than on every redraw (a tick a second while something runs); starts over on a
-  // reload, as the module's variables do.
-  const parsed = new Map<string, Breakdown & { command: string }>()
-  const analysis = (id: string, command: string): Breakdown => {
-    let entry = parsed.get(id)
-    parsed.delete(id)
-    if (!entry || entry.command !== command) entry = { command, ...breakdownOf(command) }
-    // Set again, so the map's order is the order last read: its first key is the least recent.
-    parsed.set(id, entry)
-    if (parsed.size > PARSED_MAX) parsed.delete(parsed.keys().next().value!)
-    return entry
-  }
+  // Starts over on a reload, as the module's variables do.
+  const analysis = breakdowns(PARSED_MAX)
   const isWorthAsking = (call: BashCall) => {
     if (explainMode !== 'complex') return explainMode === 'always'
     const { steps } = analysis(call.id, call.command)

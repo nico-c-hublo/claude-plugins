@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 
 import type { AgentLabels, BashCall } from '../../types'
-import { breakdownOf, EMPTY_HINT, isOpenIn, pane, type Breakdown } from '../../hooks/card'
+import { breakdowns, EMPTY_HINT, isOpenIn, pane } from '../../hooks/card'
 import { elements } from './elements'
 
 // What the mod sends the viewer: the calls the in-app pane would show, newest first, as filtered
@@ -12,25 +12,21 @@ export type ViewerState = {
   agents: AgentLabels
   view: { agentId?: string }
   outputLines: number
+  // The mod's clock when it sent the state: elapsed times count on from it, whatever this
+  // machine's clock says.
+  now: number
 }
 
 // What the person changed from the default, in the viewer itself.
 export type Person = { flippedIds: string[]; fullIds: string[] }
 
-const parsed = new Map<string, Breakdown & { command: string }>()
-const analysis = (id: string, command: string): Breakdown => {
-  const kept = parsed.get(id)
-  if (kept?.command === command) return kept
-  const entry = { command, ...breakdownOf(command) }
-  parsed.set(id, entry)
-  return entry
-}
+// Twice the 40 calls a state holds at most: the view shown, and the one before it.
+const analysis = breakdowns(80)
 
 const none = () => undefined
 
-export const screen = (state: ViewerState, { columns, now, person }: { columns: number; now: number; person: Person }) => {
-  for (const id of parsed.keys()) if (!state.calls.some(c => c.id === id)) parsed.delete(id)
-  return pane({
+export const screen = (state: ViewerState, { columns, now, person }: { columns: number; now: number; person: Person }) =>
+  pane({
     els: elements,
     layout: { width: columns, isFullWindow: false, outputLines: state.outputLines },
     facts: { analysis, cwd: state.cwd, now, labels: state.agents, viewAgent: state.view.agentId, askingIds: [] },
@@ -39,4 +35,3 @@ export const screen = (state: ViewerState, { columns, now, person }: { columns: 
     calls: state.calls,
     hint: EMPTY_HINT,
   }) as unknown as ReactElement
-}
