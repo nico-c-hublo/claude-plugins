@@ -5,12 +5,17 @@ import { elapsed } from './format'
 import type { Danger } from './glossary'
 import { linkPaths } from './paths'
 import { render, type Line } from './screen'
-import { breakLine, countSteps, details, pretty, type Joiner, type Row, type Step } from './shell'
+import { annotate, breakLine, countSteps, details, explainScript, firstDanger, pretty, type Joiner, type Row, type Step } from './shell'
 import { joinTitle, PROMPT, ranIn, titleParts } from './title'
 
 export type CardElements = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Code' | 'Link' | 'Progress'>
 
 export type Breakdown = { steps: Step[]; rows: Row[] | null; danger: Uppercase<Danger> | null }
+
+export const breakdownOf = (command: string): Breakdown => {
+  const steps = explainScript(command)
+  return { steps, rows: annotate(command), danger: firstDanger(steps) }
+}
 
 // What a card needs from where it is drawn: the pane, or a Bash row of the transcript (inline mode).
 export type CardContext = {
@@ -406,6 +411,68 @@ export const card = (call: BashCall, ctx: CardContext) => {
         <Button key={`copy-${call.id}`} label="Copy command" variant="primary" {...person.keys(call, 'c')} onPress={() => actions.copy(call)} />
         <Button key={`fold-${call.id}`} label="Collapse" dimColor {...person.keys(call, 'x')} onPress={() => actions.toggle(call)} />
       </Box>
+    </Box>
+  )
+}
+
+export const EMPTY_HINT = '/shell-lens full: the whole window · /shell-lens settings: its options'
+
+// What the pane draws, wherever it is drawn: in Claude Code, or in the viewer.
+export type PaneContext = Omit<CardContext, 'person' | 'actions'> & {
+  // Newest first.
+  calls: BashCall[]
+  person: Omit<CardContext['person'], 'keys'>
+  actions: CardContext['actions'] & { back: () => unknown }
+  // Under the header while no command has run.
+  hint: string
+}
+
+// The newest card is open and the others folded, until the person flips one.
+export const isOpenIn = (calls: BashCall[], flippedIds: string[]) => (call: BashCall) =>
+  (call.id === calls[0]?.id) !== flippedIds.includes(call.id)
+
+export const pane = (ctx: PaneContext) => {
+  const { els, layout, facts, person, actions, calls } = ctx
+  const { Box, Text, Button } = els
+  const { viewAgent, labels } = facts
+  const running = calls.filter(c => c.status === 'running').length
+  // The open card nearest the top answers c, o and x while the pane holds the keyboard. One
+  // card only: two buttons of a plugin on one hotkey, the later wins. It draws them as
+  // "c: Copy command", so the keys show; the other open cards keep plain buttons.
+  const keyed = calls.find(person.isOpen)?.id
+  const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})
+  const cardCtx: CardContext = { ...ctx, person: { ...person, keys } }
+  const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
+  const summary = (
+    <Text dimColor wrap="truncate-end">
+      {calls.length === 0
+        ? viewAgent
+          ? `No shell commands from ${who} yet.`
+          : 'No shell commands yet. They show here as Claude and its subagents run them.'
+        : `${calls.length} command${calls.length === 1 ? '' : 's'} · ${who}${running > 0 ? ` · ${running} running` : ''} · newest first`}
+    </Text>
+  )
+  // In a subagent's view the prompt's next Enter goes to that agent: the way back stays in sight.
+  return (
+    <Box flexDirection="column" width={layout.width}>
+      {viewAgent ? (
+        <Box flexDirection="row" gap={2}>
+          <Box flexGrow={1} flexShrink={1}>
+            {summary}
+          </Box>
+          <Box flexShrink={0}>
+            <Button key="back" label="Back to main" plain hotkey="b" onPress={actions.back} />
+          </Box>
+        </Box>
+      ) : (
+        summary
+      )}
+      {calls.length === 0 && !viewAgent && <Text dimColor>{ctx.hint}</Text>}
+      {calls.length > 0 && (
+        <Box flexDirection="column" overflowY="scroll">
+          {calls.map(call => card(call, cardCtx))}
+        </Box>
+      )}
     </Box>
   )
 }

@@ -158,6 +158,18 @@ claude plugin test plugins/shell-lens
 npx -p typescript tsc -p plugins/shell-lens
 ```
 
+The viewer has tests of its own, run by bun (the version in `viewer/.tool-versions`), and a bundle that CI rebuilds and compares with the committed one. After a change to `viewer/src` or to what `hooks/card.tsx` imports:
+
+```
+cd plugins/shell-lens/viewer
+bun install
+bun test
+bun run build
+npx tsc -p .
+```
+
+`bun test` runs the committed `viewer.js` under bun and node as well: build before it. `node viewer.js tests/fixture.json` draws the test fixture in a terminal (piped, it draws once and ends).
+
 `claude plugin test` runs the tests but checks no types: `tsc` type-checks the hooks (`register.tsx` included), the state contract in `types/` and the tests. It reads the types Claude Code writes to `.claude-plugin/types/` (ignored by git) when it loads the plugin from this folder; in a fresh clone or worktree, start one session with `claude --plugin-dir plugins/shell-lens` first.
 
 ### Layout
@@ -174,8 +186,9 @@ npx -p typescript tsc -p plugins/shell-lens
 | `hooks/format.ts` | Writes durations. |
 | `hooks/command.ts` | Reads `/shell-lens`'s argument and writes what it prints. |
 | `hooks/history.ts` | Keeps the calls and the saved history (the only writer). |
-| `hooks/card.tsx` | Draws one call's card, open or folded, from the call and a context holding everything it reads. |
-| `hooks/register.tsx` | The hooks: what each event does, Haiku's requests, and the pane's layout around the cards. |
+| `hooks/card.tsx` | Draws one call's card, open or folded, from the call and a context holding everything it reads, and the pane around the cards: its header and list. |
+| `hooks/register.tsx` | The hooks: what each event does, Haiku's requests, and the pane's state. |
+| `viewer/` | The viewer, which draws the pane in a terminal pane: `card.tsx` with Ink versions of its elements, built into the committed `viewer/viewer.js`. |
 
 Two engine rules shape the split, because the engine reads a hooks module before running it:
 
