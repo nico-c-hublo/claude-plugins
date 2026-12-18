@@ -1,0 +1,362 @@
+import { expect, mock, test, type TestBody } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+import type { ViewerState } from '../types'
+
+// The terminal pane in Rex, against a fake rex, a node on the PATH and a bridge that keeps what the
+// mod sends it.
+
+const BLOCK = 'block:01a2-claude'
+const SPLIT = 'block:01a2-viewer'
+const NODE = '/usr/bin/node'
+const VIEWER = '/plugins/shell-lens/viewer/viewer.js'
+const DATA = '/data/shell-lens'
+const SOCKET = '/tmp/shell-lens-a1b2c3/bridge.sock'
+const TERMINAL = { options: { pane: 'terminal' } }
+const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } } as const
+
+const SPLIT_MADE = JSON.stringify({ block_ids: [SPLIT], anchor_id: BLOCK })
+
+const ok = (stdout = '') => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+const fail = (stderr = '') => ({ value: { exitCode: 1, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+
+type World = {
+  runs: string[][]
+  opened: string[][]
+  sent: string[]
+  closed: number
+  asked: number
+  cwds: (string | undefined)[]
+  // The bridge ends: its viewer left, or it failed.
+  endBridge: () => void
+  appPanes: string[]
+  toasts: string[]
+  states: () => ViewerState[]
+}
+
+type Setting = {
+  env?: Record<string, string>
+  split?: () => ReturnType<typeof ok> | Promise<ReturnType<typeof ok>>
+  bridge?: 'ends' | 'silent' | 'no viewer'
+  send?: (text: string) => void
+  output?: { stdout: string; stderr: string }
+}
+
+const setUp = (
+  on: On,
+  { env = { HOME: '/home/u', REX_BLOCK: BLOCK }, split = () => ok(SPLIT_MADE), bridge, send, output = { stdout: 'built\n', stderr: '' } }: Setting = {},
+) => {
+  const clock = mock.clock(on, { now: 1_000 })
+  mock.env(on, env)
+  // What the open bridge still has to say, and who waits for it.
+  let says: unknown[] = []
+  let wake: () => void = () => undefined
+  const say = (piece: unknown) => {
+    says.push(piece)
+    wake()
+  }
+  const exit = { exit: { code: 0, signal: null } }
+  const world: World = {
+    runs: [],
+    opened: [],
+    sent: [],
+    closed: 0,
+    asked: 0,
+    cwds: [],
+    endBridge: () => say(exit),
+    appPanes: [],
+    toasts: [],
+    states: () => world.sent.map(text => JSON.parse(text) as ViewerState),
+  }
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: { command: 'shell-lens' } }))
+  on('ui.open', (_, e) => (world.appPanes.push(e.id), { value: { isPlaced: true } }))
+  on('ui.close', () => ({ value: undefined }))
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.toast', (_, e) => (world.toasts.push(String((e as { text?: unknown }).text ?? e)), { value: undefined }))
+  on('model.complete', () => (world.asked++, { value: { isAnswered: false, reason: 'aborted' } as never }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugins/shell-lens', CLAUDE_PLUGIN_DATA: DATA, CLAUDE_PID: '4242' } }))
+  on('process.run', async (_, e) => {
+    const argv = [...e.argv]
+    if (argv[0] === NODE) world.cwds.push(e.init?.cwd)
+    world.runs.push(argv)
+    const [cmd, ...args] = argv
+    if (cmd === 'sh') return ok(`${NODE}\n`)
+    if (cmd === NODE && args[0] === '--version') return ok('v22.12.0\n')
+    if (cmd === 'rex' && args[0] === 'split') {
+      const made = await split()
+      if (made.value.exitCode === 0 && bridge !== 'no viewer') say({ stream: 'stdout', text: 'connected\n' })
+      return made
+    }
+    if (cmd === 'rex') return ok()
+    throw new Error(`not found: ${cmd}`)
+  })
+  on('process.open', (_, e) => {
+    world.opened.push([...e.argv])
+    world.cwds.push(e.cwd)
+    // In two pieces: a line may span them.
+    says = bridge === 'ends' ? [exit] : bridge === 'silent' ? [] : [{ stream: 'stdout', text: 'ready ' }, { stream: 'stdout', text: `${SOCKET}\n` }]
+    return { value: { pid: 77 } }
+  })
+  on('process.read', async () => {
+    while (says.length === 0) await new Promise<void>(done => (wake = done))
+    return { value: says.shift() } as never
+  })
+  on('process.send', (_, e) => {
+    send?.(e.text)
+    world.sent.push(e.text.trimEnd())
+    return { value: undefined }
+  })
+  on('process.close', () => {
+    world.closed++
+    say(exit)
+    return { value: undefined }
+  })
+  on('tool.call', () => ({ result: { ...output, interrupted: false } }) as never)
+  return { clock, world }
+}
+
+const rexRuns = (world: World) => world.runs.filter(r => r[0] === 'rex')
+const start = async ($: Parameters<TestBody>[0], clock: { settle: () => Promise<void> }) => {
+  await $.session.start({ cwd: '/work/app', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+}
+
+test('pane: terminal opens the terminal pane right of Claude Code, focus kept, and not the in-app pane', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+
+  expect(world.opened).toEqual([[NODE, VIEWER, '--bridge']])
+  expect(rexRuns(world)).toEqual([
+    ['rex', 'split', '-b', BLOCK, '--split=right', '--ratio', '35', '--focus=false', '--cwd', DATA, '--label', 'shell-lens', '--shell=none', '--json', '--', NODE, VIEWER, SOCKET],
+  ])
+  expect(world.appPanes).toEqual([])
+  expect(world.states()).toHaveLength(1)
+  expect(world.states()[0]).toMatchObject({ cwd: '/work/app', calls: [], agents: {}, view: {}, outputLines: 15 })
+})
+
+test('each command reaches the terminal pane as it starts and when it ends, sends at most every 100 ms', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  expect(world.states()).toHaveLength(1)
+  await clock.advance(100)
+  const last = world.states().at(-1)!
+  expect(world.states()).toHaveLength(2)
+  expect(last.calls).toHaveLength(1)
+  expect(last.calls[0]).toMatchObject({ command: 'make', description: 'Build the app', status: 'ok', stdout: 'built\n' })
+})
+
+test("the terminal pane follows the transcript in view: a subagent's shows its commands alone", TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  on('agent.list', () => ({ value: [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }] as never }))
+  await start($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  await $.tool.call({ tool: 'Bash', command: 'rg parse', description: 'Find the parser', agentId: 'ag1' })
+
+  const band = (agentId?: string) =>
+    $.ui.mount({
+      plugin: 'shell-lens',
+      surface: 'terminal',
+      component: 'AbovePrompt',
+      props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: agentId === undefined ? {} : { agentId } },
+    })
+  await (await band('ag1')).unmount()
+  await clock.advance(100)
+  expect(world.states().at(-1)).toMatchObject({ view: { agentId: 'ag1' }, agents: { ag1: 'Explore: Find the parser' } })
+  expect(world.states().at(-1)!.calls.map(c => c.command)).toEqual(['rg parse'])
+
+  await (await band()).unmount()
+  await clock.advance(100)
+  expect(world.states().at(-1)!.view).toEqual({})
+  expect(world.states().at(-1)!.calls.map(c => c.command)).toEqual(['rg parse', 'make'])
+})
+
+test('a failed split closes the bridge and opens the in-app pane, saying why', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on, { split: () => fail('no such block') })
+  await start($, clock)
+
+  expect(world.closed).toBe(1)
+  expect(world.appPanes).toEqual(['shell-lens'])
+  expect(world.toasts.join('\n')).toMatch(/No terminal pane: Rex did not open a pane/)
+})
+
+test('outside a multiplexer, the in-app pane opens', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on, { env: { HOME: '/home/u' } })
+  await start($, clock)
+
+  expect(world.opened).toEqual([])
+  expect(world.appPanes).toEqual(['shell-lens'])
+  expect(world.toasts.join('\n')).toMatch(/no multiplexer found/)
+})
+
+test('/shell-lens close closes the bridge and the pane; /shell-lens opens it again', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+
+  const closed = await $.command.run({ command: 'shell-lens', args: 'close', ...TYPED })
+  expect(closed.text).toMatch(/Bash pane closed/)
+  expect(world.closed).toBe(1)
+  expect(rexRuns(world)).toContainEqual(['rex', 'block', 'close', SPLIT])
+
+  const opened = await $.command.run({ command: 'shell-lens', args: '', ...TYPED })
+  expect(opened.text).toMatch(/terminal pane beside this one/)
+  expect(world.opened).toHaveLength(2)
+  expect(world.appPanes).toEqual([])
+})
+
+test('pane: app, the default, runs nothing', async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+
+  expect(world.runs).toEqual([])
+  expect(world.opened).toEqual([])
+  expect(world.appPanes).toEqual(['shell-lens'])
+})
+
+const typed = async ($: Parameters<TestBody>[0], args: string) => (await $.command.run({ command: 'shell-lens', args, ...TYPED })).text
+const splits = (world: World) => rexRuns(world).filter(r => r[1] === 'split')
+
+test("nothing runs in the session's folder, where a bunfig.toml could add scripts", TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+
+  expect(world.cwds.length).toBeGreaterThan(1)
+  expect(new Set(world.cwds)).toEqual(new Set([DATA]))
+})
+
+test('a headless run opens no pane at all', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await $.session.start({ cwd: '/work/app', surface: null, isInteractive: false })
+  await clock.settle()
+
+  expect(world.runs).toEqual([])
+  expect(world.opened).toEqual([])
+  expect(world.appPanes).toEqual([])
+})
+
+for (const [bridge, waitMs, reason] of [
+  ['ends', 0, 'its bridge did not start'],
+  ['silent', 5_000, 'its bridge did not start'],
+  ['no viewer', 10_000, 'the viewer did not start in Rex'],
+] as const)
+  test(`a bridge that ${bridge === 'no viewer' ? 'gets no viewer' : bridge === 'ends' ? 'ends at once' : 'says nothing'} opens the in-app pane, saying why`, TERMINAL, async ($, on) => {
+    const { clock, world } = setUp(on, { bridge })
+    await start($, clock)
+    await clock.advance(waitMs)
+
+    expect(splits(world)).toHaveLength(bridge === 'no viewer' ? 1 : 0)
+    expect(world.closed).toBe(1)
+    expect(world.appPanes).toEqual(['shell-lens'])
+    expect(world.toasts.join('\n')).toContain(`No terminal pane: ${reason}`)
+  })
+
+test('a first send that fails closes the bridge', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on, {
+    send: () => {
+      throw new Error('refused')
+    },
+  })
+  await start($, clock)
+
+  expect(world.closed).toBe(1)
+  expect(splits(world)).toEqual([])
+  expect(world.appPanes).toEqual(['shell-lens'])
+})
+
+test('a send that fails later keeps the pane: the next change sends the whole state', TERMINAL, async ($, on) => {
+  let isRefusing = false
+  const { clock, world } = setUp(on, {
+    send: () => {
+      if (isRefusing) throw new Error('refused')
+    },
+  })
+  await start($, clock)
+  isRefusing = true
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  await clock.advance(100)
+  isRefusing = false
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+  await clock.advance(100)
+
+  expect(world.states().at(-1)!.calls.map(c => c.command)).toEqual(['ls', 'make'])
+})
+
+test('a pane closed by hand is noticed: /shell-lens opens it again', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  expect(await typed($, '')).toMatch(/is open in the terminal pane/)
+
+  world.endBridge()
+  await clock.settle()
+  expect(await typed($, '')).toMatch(/opened in a terminal pane/)
+  expect(splits(world)).toHaveLength(2)
+})
+
+test('close typed while the pane opens closes it once open', TERMINAL, async ($, on) => {
+  let made: () => void = () => undefined
+  const { clock, world } = setUp(on, { split: () => new Promise(done => (made = () => done(ok(SPLIT_MADE)))) })
+  await start($, clock)
+  const closing = typed($, 'close')
+  await clock.settle()
+  made()
+
+  expect(await closing).toMatch(/Bash pane closed/)
+  expect(world.closed).toBe(1)
+  expect(rexRuns(world).at(-1)).toEqual(['rex', 'block', 'close', SPLIT])
+})
+
+test('a command that ends while the pane opens shows ended in it', TERMINAL, async ($, on) => {
+  let made: () => void = () => undefined
+  const { clock, world } = setUp(on, { split: () => new Promise(done => (made = () => done(ok(SPLIT_MADE)))) })
+  await start($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  made()
+  await clock.settle()
+  await clock.advance(100)
+
+  expect(world.states().at(-1)!.calls[0]).toMatchObject({ command: 'make', status: 'ok' })
+})
+
+test('with every output in 3-byte characters, a send stays under the 4 MiB the engine takes, the newest calls kept', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on, { output: { stdout: '─'.repeat(20_000), stderr: '─'.repeat(20_000) } })
+  await start($, clock)
+  for (let n = 0; n < 40; n++) await $.tool.call({ tool: 'Bash', command: `echo ${n} ${'x'.repeat(10_000)}`, description: `Call ${n}` })
+  await clock.advance(100)
+
+  const text = world.sent.at(-1)!
+  expect(new TextEncoder().encode(text).length).toBeLessThan(4 * 1024 * 1024)
+  const { calls } = JSON.parse(text) as ViewerState
+  expect(calls[0]!.description).toBe('Call 39')
+  expect(calls.length).toBeGreaterThan(20)
+})
+
+test("another surface's view leaves the terminal pane as it is", TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  const band = await $.ui.mount({
+    plugin: 'shell-lens',
+    surface: 'desktop',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: { agentId: 'ag1' } },
+  })
+  await band.unmount()
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  await clock.advance(100)
+
+  expect(world.states().at(-1)!.view).toEqual({})
+})
+
+test('inline, opening the terminal pane asks Haiku about the card it shows open', { options: { pane: 'terminal', transcript: 'inline', openAtStart: false } }, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  // The status line's count says whether a pane shows: none does.
+  await $.tool.call({ tool: 'Bash', command: 'cd a && make && make test && make install', description: 'Build and install' })
+  await clock.settle()
+  const askedBefore = world.asked
+
+  await typed($, '')
+  await clock.settle()
+  expect([askedBefore, world.asked]).toEqual([0, 1])
+})

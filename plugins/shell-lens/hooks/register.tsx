@@ -1,14 +1,29 @@
 import { atom, memberOf, read, update } from 'claude-code'
-import type { CoreEngineInterface, Elements, Register, StateDollar, UiCopyArgs } from 'claude-code'
+import type { CoreEngineInterface, Elements, EngineInterface, Register, StateDollar, UiCopyArgs } from 'claude-code'
 
-import type { BashCall } from '../types'
-import { ARGUMENT_HINT, CLOSED, COMMAND, DESCRIPTION, openedText, settingsText, subcommand, unknownText, USAGE, type Subcommand } from './command'
+import type { BashCall, ViewerState } from '../types'
+import {
+  ARGUMENT_HINT,
+  CLOSED,
+  COMMAND,
+  DESCRIPTION,
+  fallbackText,
+  openedText,
+  settingsText,
+  subcommand,
+  TERMINAL_OPEN,
+  TERMINAL_OPENED,
+  unknownText,
+  USAGE,
+  type Subcommand,
+} from './command'
 import { breakdowns, card, EMPTY_HINT, ICON, isOpenIn, pane, scope, timeOf, TONE, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
 import { add, allCalls, callFor, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
 import { outcome, persistedPath } from './outcome'
 import { countSteps } from './shell'
+import { openTerminalPane, type TerminalPane } from './terminal'
 import { titleOf } from './title'
 
 const PANE = 'shell-lens'
@@ -28,9 +43,16 @@ const full = atom({ plugin: 'shell-lens', key: 'full' } as const, [])
 const tick = atom({ plugin: 'shell-lens', key: 'tick' } as const, 0)
 const summaries = atom({ plugin: 'shell-lens', key: 'summaries' } as const, '')
 const paneShown = atom({ plugin: 'shell-lens', key: 'paneShown' } as const, true)
+const terminalOpen = atom({ plugin: 'shell-lens', key: 'terminalOpen' } as const, false)
 const inlineOpened = atom({ plugin: 'shell-lens', key: 'inlineOpened' } as const, [])
 const asking = atom({ plugin: 'shell-lens', key: 'asking' } as const, [])
 const asked = atom({ plugin: 'shell-lens', key: 'asked' } as const, [])
+
+// The terminal pane of this load: a reload ends its bridge, and with it the pane.
+let terminal: TerminalPane | null = null
+
+const shownCalls = (all: BashCall[], viewAgent: string | undefined) =>
+  (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
 
 const flip = (id: string) => (ids: string[]) => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
 
@@ -81,7 +103,7 @@ const actionsFor = (
 
 const refreshPaneShown = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
   const pane = (await $.ui.panes()).find(p => p.id === PANE)
-  const isShown = pane !== undefined && pane.isPlaced && pane.isShown
+  const isShown = terminal !== null || (pane !== undefined && pane.isPlaced && pane.isShown)
   if ((await read($, paneShown)) !== isShown) await update($, paneShown, () => isShown)
 }
 
@@ -105,6 +127,76 @@ const runCommand = async (
     case '':
       return openedText(sub === 'full', await $.ui.open({ id: PANE, title: TITLE, ...(sub === 'full' ? { placement: 'full' as const } : {}) }))
   }
+}
+
+// The terminal pane's state, besides the calls: the session's folder, the view and the options.
+type Frame = { cwd: string; viewAgent: string | undefined; outputLines: number }
+
+const viewerState = async ($: StateDollar & Pick<CoreEngineInterface, 'clock'>, frame: () => Frame): Promise<ViewerState> => {
+  const { cwd, viewAgent, outputLines } = frame()
+  const { calls: all, labels } = await allCalls($)
+  return {
+    cwd,
+    calls: shownCalls(all, viewAgent),
+    agents: labels,
+    view: viewAgent === undefined ? {} : { agentId: viewAgent },
+    outputLines,
+    now: await $.clock.now(),
+  }
+}
+
+// Closed by /shell-lens close, by hand or by a failure: the next /shell-lens opens it again.
+const forgetTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>, ended: TerminalPane) => {
+  if (terminal !== ended) return
+  terminal = null
+  await update($, terminalOpen, () => false)
+  await refreshPaneShown($)
+}
+
+// One opening at a time: the session's start and /shell-lens may ask together. Resolves why the
+// terminal pane did not open, or null once it is open.
+let opening: Promise<string | null> | null = null
+const openTerminal = ($: EngineInterface, frame: () => Frame) => {
+  if (terminal !== null) return Promise.resolve(null)
+  opening ??= (async () => {
+    const opened = await openTerminalPane($, () => viewerState($, frame)).catch((error: unknown) => ({
+      reason: error instanceof Error ? error.message : String(error),
+    }))
+    if ('reason' in opened) return opened.reason
+    terminal = opened
+    void opened.ended.then(() => forgetTerminal($, opened)).catch(() => undefined)
+    // What changed while it opened.
+    opened.changed()
+    await update($, terminalOpen, () => true)
+    // The two panes are exclusive.
+    await $.ui.close({ id: PANE }).catch(() => undefined)
+    await refreshPaneShown($).catch(() => undefined)
+    return null
+  })().finally(() => {
+    opening = null
+  })
+  return opening
+}
+
+// Zooming the terminal pane (full) comes with its keys: for now it opens it as a bare /shell-lens does.
+const runTerminalCommand = async ($: EngineInterface, sub: '' | 'full' | 'close', frame: () => Frame) => {
+  if (sub === 'close') {
+    // Typed while it opens: wait for the pane, to close it.
+    await opening
+    const closing = terminal
+    if (closing !== null) {
+      await forgetTerminal($, closing)
+      await closing.close()
+    }
+    await $.ui.close({ id: PANE })
+    await refreshPaneShown($)
+    return CLOSED
+  }
+  if (terminal !== null) return TERMINAL_OPEN
+  const reason = await openTerminal($, frame)
+  if (reason === null) return TERMINAL_OPENED
+  const opened = await $.ui.open({ id: PANE, title: TITLE, ...(sub === 'full' ? { placement: 'full' as const } : {}) })
+  return `${fallbackText(reason)}\n${openedText(sub === 'full', opened)}`
 }
 
 // Claimed in `asked` before the request goes, so two callers at once send one. Deferred: neither the
@@ -139,6 +231,19 @@ const explainCall = ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model
   })
 }
 
+// Inline, a card can be open without a press, and nothing asked if no pane showed when its command
+// started.
+const unaskedOpen = async ($: StateDollar, list: BashCall[], isOpen: (call: BashCall) => boolean, isWorth: (call: BashCall) => boolean) => {
+  const askedIds = await read($, asked)
+  return list.filter(c => isOpen(c) && c.ai === null && !askedIds.includes(c.id) && isWorth(c))
+}
+
+const askForTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>, viewAgent: string | undefined, isWorth: (call: BashCall) => boolean) => {
+  if (terminal === null) return
+  const list = shownCalls((await allCalls($)).calls, viewAgent)
+  for (const call of await unaskedOpen($, list, isOpenIn(list, []), isWorth)) explainCall($, call, true)
+}
+
 export const register: Register = (on, options) => {
   const explainMode = options.explain === 'off' || options.explain === 'always' ? options.explain : 'complex'
   const outputLines = Number(options.outputLines) > 0 ? Number(options.outputLines) : 15
@@ -152,12 +257,29 @@ export const register: Register = (on, options) => {
     return countSteps(steps) >= 3 || steps.some(s => s.nested.length > 0) || call.command.length > 160
   }
 
+  const paneMode = options.pane === 'terminal' ? 'terminal' : 'app'
   let cwd = '/'
+  // The transcript on screen, as the AbovePrompt site last saw it: the terminal pane follows it.
+  let viewAgent: string | undefined
+  const frame = (): Frame => ({ cwd, viewAgent, outputLines })
+  // The other modes ask as each command starts.
+  const isWorthAskingLate = (call: BashCall) => transcriptMode === 'inline' && isWorthAsking(call)
 
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
     await $.command.register({ name: COMMAND, description: DESCRIPTION, argumentHint: ARGUMENT_HINT })
-    if (options.openAtStart !== false) void $.ui.open({ id: PANE, title: TITLE })
+    // A reload, as an option change makes, ended the terminal pane: it opens again whatever openAtStart says.
+    const wasTerminalOpen = await read($, terminalOpen)
+    if (wasTerminalOpen) await update($, terminalOpen, () => false)
+    const isOpening = options.openAtStart !== false || wasTerminalOpen
+    if (isOpening && paneMode === 'app') void $.ui.open({ id: PANE, title: TITLE })
+    // `claude -p` run from a Rex pane inherits REX_BLOCK: with nobody to look, it opens nothing.
+    if (isOpening && paneMode === 'terminal' && e.isInteractive)
+      void openTerminal($, frame).then(async reason => {
+        if (reason === null) return askForTerminal($, viewAgent, isWorthAskingLate)
+        $.ui.toast(fallbackText(reason))
+        await $.ui.open({ id: PANE, title: TITLE })
+      })
     // A reload runs this again and drops the requests in flight: no card goes on waiting for them.
     await update($, asking, () => [])
 
@@ -192,9 +314,39 @@ export const register: Register = (on, options) => {
 
   // What it prints is for the person: none of it goes to the model.
   on('command.run', { command: COMMAND }, async ($, e) => {
-    const text = await runCommand($, subcommand(e.args), e.args)
+    const sub = subcommand(e.args)
+    const isTerminalPane = paneMode === 'terminal' && (sub === '' || sub === 'full' || sub === 'close')
+    const text = isTerminalPane ? await runTerminalCommand($, sub, frame) : await runCommand($, sub, e.args)
+    if (isTerminalPane) await askForTerminal($, viewAgent, isWorthAskingLate).catch(() => undefined)
     return { text, isTextDisplayOnly: true as const }
   })
+
+  if (paneMode === 'terminal') {
+    // A site re-runs its hooks when the view changes: this one tells the terminal pane, drawing
+    // nothing. Another surface, such as the desktop app, has a view of its own.
+    on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+      if (e.surface === 'terminal' && e.props.view.agentId !== viewAgent) {
+        viewAgent = e.props.view.agentId
+        terminal?.changed()
+        await askForTerminal($, viewAgent, isWorthAskingLate)
+      }
+      return next(e)
+    }).catch(($, e, next) => next(e))
+
+    // Every change to the calls or their agents' labels ends in `saved`, what a resume brings back included.
+    on('state.set', { plugin: 'shell-lens', key: 'saved' }, async ($, e, next) => {
+      const set = await next(e)
+      terminal?.changed()
+      return set
+    }).catch(($, e, next) => next(e))
+
+    // /clear raises no session.start, and goes on without `saved`.
+    on('session.end', async ($, e, next) => {
+      const ended = await next(e)
+      terminal?.changed()
+      return ended
+    }).catch(($, e, next) => next(e))
+  }
 
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
     const list = await sessionCalls($)
@@ -383,14 +535,12 @@ export const register: Register = (on, options) => {
     const width = Math.max(20, e.props.bodyColumns)
     const isFullWindow = e.props.placement === 'full'
     const viewAgent = e.props.view.agentId
-    const list = (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
+    const list = shownCalls(all, viewAgent)
     const isOpen = isOpenIn(list, flipped)
 
-    // Inline, a card can be open without a press, and nothing asked if the pane was hidden when its
-    // command started: ask now, while the pane is in front. A minimized pane draws no card.
+    // Asked while the pane is in front. A minimized pane draws no card.
     if (transcriptMode === 'inline' && e.props.placement !== 'widget') {
-      const askedIds = await read($, asked)
-      const unasked = list.filter(c => isOpen(c) && c.ai === null && !askedIds.includes(c.id) && isWorthAsking(c))
+      const unasked = await unaskedOpen($, list, isOpen, isWorthAsking)
       const isInFront = unasked.length > 0 && (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isShown)
       if (isInFront) for (const call of unasked) explainCall($, call, true)
     }

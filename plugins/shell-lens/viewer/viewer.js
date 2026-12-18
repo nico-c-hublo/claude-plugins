@@ -14180,7 +14180,7 @@ Object.assign(globalThis, {
 });
 
 // viewer/src/main.ts
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync2, statSync } from "node:fs";
 init_react_production();
 
 // viewer/src/app.ts
@@ -15746,7 +15746,11 @@ var THEME = {
 }, elements = { Box: Box2, Text: Text2, Button, Code, Link, Progress };
 
 // viewer/src/view.ts
-var analysis = breakdowns(80), none = () => {
+var withDefaults = (state) => {
+  if (!Array.isArray(state.calls))
+    throw Error("no calls list");
+  return { cwd: "/", agents: {}, view: {}, outputLines: 15, now: Date.now(), ...state, calls: state.calls };
+}, analysis = breakdowns(80), none = () => {
   return;
 }, screen = (state, { columns, now, person }) => pane({
   els: elements,
@@ -15760,36 +15764,158 @@ var analysis = breakdowns(80), none = () => {
 
 // viewer/src/app.ts
 var person = { flippedIds: [], fullIds: [] }, App2 = ({ state }) => {
-  let { columns, rows } = use_window_size_default(), [receivedAt] = $useState(Date.now), [now, setNow] = $useState(state.now), isRunning = state.calls.some((c) => c.status === "running");
-  return $useEffect(() => {
+  let { columns, rows } = use_window_size_default(), receivedAt = $useMemo(() => Date.now(), [state]), [, setTick] = $useState(0), isRunning = state.calls.some((c) => c.status === "running");
+  $useEffect(() => {
     if (!isRunning)
       return;
-    let timer = setInterval(() => setNow(state.now + Date.now() - receivedAt), 1000);
+    let timer = setInterval(() => setTick((n) => n + 1), 1000);
     return () => clearInterval(timer);
-  }, [isRunning, state.now, receivedAt]), $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, screen(state, { columns, now, person }));
+  }, [isRunning]);
+  let now = state.now + Date.now() - receivedAt;
+  return $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, screen(state, { columns, now, person }));
+}, Live = ({ feed }) => {
+  let [state, setState] = $useState(null);
+  return $useEffect(() => feed(setState), [feed]), state === null ? $createElement(Text, { dimColor: !0 }, "Waiting for Claude Code…") : $createElement(App2, { state });
 }, drawOnce = (state, columns) => screen(state, { columns, now: state.now, person });
 
+// viewer/src/bridge.ts
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join as join2 } from "node:path";
+
+// viewer/src/lines.ts
+var lineReader = (onLine) => {
+  let rest = "";
+  return (piece) => {
+    rest += piece;
+    for (let at = rest.indexOf(`
+`);at >= 0; at = rest.indexOf(`
+`)) {
+      let line = rest.slice(0, at);
+      if (rest = rest.slice(at + 1), line !== "")
+        onLine(line);
+    }
+  };
+};
+
+// viewer/src/bridge.ts
+var READY = "ready ", CONNECTED = "connected", privateSocketPath = () => join2(mkdtempSync(join2(tmpdir(), "shell-lens-")), "bridge.sock"), bridge = (path, input, output) => {
+  let viewers = /* @__PURE__ */ new Set, latest = null, isEnded = !1, ended = () => {
+    return;
+  }, failed = () => {
+    return;
+  }, closed = new Promise((resolve, reject) => {
+    ended = resolve, failed = reject;
+  }), removeFolder = () => rmSync(dirname(path), { recursive: !0, force: !0 }), end = () => {
+    if (isEnded)
+      return;
+    isEnded = !0;
+    for (let viewer of viewers)
+      viewer.destroy();
+    server.close(() => {
+      removeFolder(), ended();
+    });
+  }, server = createServer((viewer) => {
+    if (viewers.add(viewer), viewer.on("close", () => {
+      if (viewers.delete(viewer), viewers.size === 0)
+        end();
+    }), viewer.on("error", () => viewer.destroy()), latest !== null)
+      viewer.write(latest);
+    output.write(`${CONNECTED}
+`);
+  });
+  return server.on("error", (error) => {
+    isEnded = !0, removeFolder(), failed(error);
+  }), server.listen(path, () => output.write(`${READY}${path}
+`)), input.setEncoding("utf8"), input.on("data", lineReader((line) => {
+    latest = `${line}
+`;
+    for (let viewer of viewers)
+      viewer.write(latest);
+  })), input.on("end", end), { closed, end };
+};
+
+// viewer/src/follow.ts
+import { connect } from "node:net";
+var RETRY_MS = 50, WAIT_MS = 5000, follow = (path, onState, onEnd, waitMs = WAIT_MS) => {
+  let startedAt = Date.now(), attempt = () => {
+    let isConnected = !1, socket = connect(path);
+    socket.setEncoding("utf8"), socket.on("connect", () => {
+      isConnected = !0;
+    }), socket.on("data", lineReader((line) => {
+      let state = parse(line);
+      if (state !== null)
+        onState(state);
+    })), socket.on("error", () => {
+      return;
+    }), socket.on("close", () => {
+      if (!isConnected && Date.now() - startedAt < waitMs)
+        setTimeout(attempt, RETRY_MS);
+      else
+        onEnd();
+    });
+  };
+  attempt();
+}, parse = (line) => {
+  try {
+    return withDefaults(JSON.parse(line));
+  } catch {
+    return null;
+  }
+};
+
 // viewer/src/main.ts
-var USAGE = "Usage: viewer.js <state.json>", DEFAULT_COLUMNS = 80, readState = (path) => {
-  let state = JSON.parse(readFileSync2(path, "utf8"));
-  if (!Array.isArray(state.calls))
-    throw Error(`${path}: no calls list`);
-  return { cwd: "/", agents: {}, view: {}, outputLines: 15, now: Date.now(), ...state, calls: state.calls };
+var USAGE = ["Usage: viewer.js <state.json>   draw a state", "       viewer.js <socket>       draw each state the bridge sends", "       viewer.js --bridge           relay states, saying on which socket"].join(`
+`), DEFAULT_COLUMNS = 80, readState = (path) => {
+  try {
+    return withDefaults(JSON.parse(readFileSync2(path, "utf8")));
+  } catch (error) {
+    throw Error(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}, isFile = (path) => {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return !1;
+  }
+}, fail = (message) => (process.stderr.write(`${message}
+${USAGE}
+`), 1), columnsWhenPiped = () => Number(process.env.COLUMNS) || DEFAULT_COLUMNS, runBridge = () => {
+  let path = privateSocketPath(), { closed, end } = bridge(path, process.stdin, process.stdout);
+  for (let signal of ["SIGTERM", "SIGHUP", "SIGINT"])
+    process.on(signal, end);
+  closed.then(() => process.exit(0), (error) => {
+    process.stderr.write(`${path}: ${error instanceof Error ? error.message : String(error)}
+`), process.exit(1);
+  });
+}, runLive = (path) => {
+  if (!process.stdout.isTTY) {
+    let columns = columnsWhenPiped();
+    follow(path, (state) => process.stdout.write(`${render_to_string_default(drawOnce(state, columns), { columns })}
+`), () => process.exit(0));
+    return;
+  }
+  let close = () => {
+    app.unmount(), app.waitUntilExit().finally(() => process.exit(0));
+  }, app = render_default($createElement(Live, { feed: (draw) => follow(path, draw, close) }), { alternateScreen: !0 });
 }, main = (args) => {
-  let path = args[0];
-  if (path === void 0 || path === "--help")
+  let [first] = args;
+  if (first === void 0 || first === "--help")
     return process.stderr.write(`${USAGE}
-`), path === void 0 ? 2 : 0;
+`), first === void 0 ? 2 : 0;
+  if (first === "--bridge")
+    return runBridge(), null;
+  if (!isFile(first))
+    return runLive(first), null;
   let state;
   try {
-    state = readState(path);
+    state = readState(first);
   } catch (error) {
-    return process.stderr.write(`${error instanceof Error ? error.message : String(error)}
-${USAGE}
-`), 1;
+    return fail(error instanceof Error ? error.message : String(error));
   }
   if (!process.stdout.isTTY) {
-    let columns = Number(process.env.COLUMNS) || DEFAULT_COLUMNS;
+    let columns = columnsWhenPiped();
     return process.stdout.write(`${render_to_string_default(drawOnce(state, columns), { columns })}
 `), 0;
   }
