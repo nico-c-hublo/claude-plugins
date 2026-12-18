@@ -40,11 +40,13 @@ type Setting = {
   bridge?: 'ends' | 'silent' | 'no viewer'
   send?: (text: string) => void
   output?: { stdout: string; stderr: string }
+  // Holds each command until it resolves.
+  running?: Promise<void>
 }
 
 const setUp = (
   on: On,
-  { env = { HOME: '/home/u', REX_BLOCK: BLOCK }, split = () => ok(SPLIT_MADE), bridge, send, output = { stdout: 'built\n', stderr: '' } }: Setting = {},
+  { env = { HOME: '/home/u', REX_BLOCK: BLOCK }, split = () => ok(SPLIT_MADE), bridge, send, output = { stdout: 'built\n', stderr: '' }, running }: Setting = {},
 ) => {
   const clock = mock.clock(on, { now: 1_000 })
   mock.env(on, env)
@@ -112,7 +114,10 @@ const setUp = (
     say(exit)
     return { value: undefined }
   })
-  on('tool.call', () => ({ result: { ...output, interrupted: false } }) as never)
+  on('tool.call', async () => {
+    await running
+    return { result: { ...output, interrupted: false } } as never
+  })
   return { clock, world }
 }
 
@@ -359,4 +364,39 @@ test('inline, opening the terminal pane asks Haiku about the card it shows open'
   await typed($, '')
   await clock.settle()
   expect([askedBefore, world.asked]).toEqual([0, 1])
+})
+
+test('why the terminal pane did not open is said once a session, not again at a reload', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on, { env: { HOME: '/home/u' } })
+  await start($, clock)
+  // A reload raises session.start again, the state kept.
+  await start($, clock)
+
+  expect(world.toasts).toHaveLength(1)
+  expect(world.appPanes).toEqual(['shell-lens', 'shell-lens'])
+})
+
+test('the status line counts running commands only once the terminal pane is closed by hand', TERMINAL, async ($, on) => {
+  let finish: () => void = () => undefined
+  const { clock, world } = setUp(on, { running: new Promise(done => (finish = done)) })
+  const texts: (string | null)[] = []
+  on('ui.render', { component: 'StatusLine' }, (_, e, next) => {
+    texts.push((e.props as { text: string | null }).text)
+    return next(e)
+  })
+  const statusLine = async () => {
+    const props = { text: 'main', isManaged: false, isWorking: true, maxRows: 5, columns: 100 }
+    await (await $.ui.mount({ plugin: 'shell-lens', surface: 'terminal', component: 'StatusLine', requestId: 'status', props })).unmount()
+    return texts.at(-1)
+  }
+  await start($, clock)
+  const ran = $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  await clock.settle()
+  expect(await statusLine()).toBe('main')
+
+  world.endBridge()
+  await clock.settle()
+  expect(await statusLine()).toBe('main\n◐ 1 running')
+  finish()
+  await ran
 })
