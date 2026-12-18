@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { render, renderToString } from 'ink'
 import { createElement as el } from 'react'
 
-import { App, drawOnce, Live } from './app'
+import { App, drawOnce, Live, type Act, type Feed } from './app'
 import { bridge, privateSocketPath } from './bridge'
 import { follow } from './follow'
 import { withDefaults, type ViewerState } from './view'
@@ -59,11 +59,13 @@ const runLive = (path: string) => {
     )
     return
   }
-  const close = () => {
-    app.unmount()
-    void app.waitUntilExit().finally(() => process.exit(0))
+  let send: Act = () => undefined
+  const feed: Feed = draw => {
+    send = follow(path, draw, () => app.unmount())
   }
-  const app = render(el(Live, { feed: draw => follow(path, draw, close) }), { alternateScreen: true })
+  const app = render(el(Live, { feed, act: action => send(action) }), { alternateScreen: true })
+  // The person's q or Ctrl+C ends Ink alone: the open socket would keep the process, and its pane.
+  void app.waitUntilExit().finally(() => process.exit(0))
 }
 
 const main = (args: string[]) => {
@@ -92,7 +94,7 @@ const main = (args: string[]) => {
     process.stdout.write(`${renderToString(drawOnce(state, columns), { columns })}\n`)
     return 0
   }
-  render(el(App, { state }), { alternateScreen: true })
+  render(el(App, { state, act: () => undefined }), { alternateScreen: true })
   return null
 }
 

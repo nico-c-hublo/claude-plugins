@@ -15,6 +15,29 @@ export const subcommand = (args: string): Subcommand | null => {
 const KEYS =
   'the arrows scroll it, c copies the open command, o shows its full output, x collapses it, b goes back to the main conversation from a subagent view.'
 
+const VIEWER_KEYS = [
+  'Its keys:',
+  '  ↑ ↓         go from row to row, through an open card taller than the pane',
+  '  PgUp PgDn   scroll by a page',
+  '  Enter       open or fold the row',
+  '  c           copy the command',
+  '  o           show the full output of the open card, or its last lines again',
+  '  x           collapse the open card',
+  "  a           on a subagent's row: offer its conversation in Claude Code, where 1 opens it",
+  '  b           from a subagent view: offer the main conversation the same way',
+  '  Esc         give the keyboard back to Claude Code',
+  '  q           close the pane',
+]
+
+export const TERMINAL_USAGE = [
+  '/shell-lens            open the Bash pane in a terminal pane beside this one, or move the keyboard to it',
+  "/shell-lens full       zoom it to the multiplexer's whole window; Esc puts it back",
+  '/shell-lens close      close it',
+  '/shell-lens settings   its options, and the line that changes each',
+  'Ctrl+X Tab moves the keyboard to the pane too.',
+  ...VIEWER_KEYS,
+].join('\n')
+
 export const USAGE = [
   '/shell-lens            open the Bash pane beside the transcript',
   '/shell-lens full       open it over the whole window; Esc puts it back',
@@ -23,7 +46,7 @@ export const USAGE = [
   `Ctrl+X Tab moves the keyboard to the pane: ${KEYS} Esc gives the keyboard back.`,
 ].join('\n')
 
-export const unknownText = (args: string) => `Unknown argument: ${args.trim()}\n${USAGE}`
+export const unknownText = (args: string, usage: string) => `Unknown argument: ${args.trim()}\n${usage}`
 
 export const openedText = (isFull: boolean, opened: UiOpenResult) => {
   if (!opened.isPlaced) return `Bash pane opened, not shown yet: ${opened.reason}`
@@ -34,8 +57,12 @@ export const openedText = (isFull: boolean, opened: UiOpenResult) => {
 
 export const CLOSED = 'Bash pane closed. /shell-lens opens it again.'
 
-export const TERMINAL_OPENED = 'Bash pane opened in a terminal pane beside this one. /shell-lens close closes it.'
-export const TERMINAL_OPEN = 'The Bash pane is open in the terminal pane beside this one. /shell-lens close closes it.'
+const TERMINAL_HINT = 'Ctrl+X Tab moves the keyboard to it, /shell-lens help lists its keys.'
+export const TERMINAL_OPENED = `Bash pane opened in a terminal pane beside this one. ${TERMINAL_HINT}`
+export const TERMINAL_FOCUSED = 'Keyboard moved to the Bash pane, in the terminal pane beside this one. Esc gives it back.'
+export const TERMINAL_ZOOMED = 'Bash pane over the whole window. Esc puts it back beside this one.'
+export const notReachedText = (asked: 'focus' | 'zoom') =>
+  `The Bash pane is open in the terminal pane beside this one, but the multiplexer did not ${asked} it.`
 export const fallbackText = (reason: string) => `No terminal pane: ${reason}. The Bash pane opens in Claude Code instead.`
 
 const shown = (value: ConfigValue) =>

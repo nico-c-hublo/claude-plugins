@@ -1,7 +1,7 @@
 import { expect, mock, test, type TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import type { ViewerState } from '../types'
+import type { ViewerAction, ViewerState } from '../types'
 
 // The terminal pane in Rex, against a fake rex, a node on the PATH and a bridge that keeps what the
 // mod sends it.
@@ -29,6 +29,10 @@ type World = {
   cwds: (string | undefined)[]
   // The bridge ends: its viewer left, or it failed.
   endBridge: () => void
+  // A key of the person in the viewer, as the bridge says it.
+  press: (action: ViewerAction) => void
+  copied: string[]
+  viewed: unknown[]
   appPanes: string[]
   toasts: string[]
   states: () => ViewerState[]
@@ -42,11 +46,12 @@ type Setting = {
   output?: { stdout: string; stderr: string }
   // Holds each command until it resolves.
   running?: Promise<void>
+  copy?: { isCopied: true } | { isCopied: false; reason: string }
 }
 
 const setUp = (
   on: On,
-  { env = { HOME: '/home/u', REX_BLOCK: BLOCK }, split = () => ok(SPLIT_MADE), bridge, send, output = { stdout: 'built\n', stderr: '' }, running }: Setting = {},
+  { env = { HOME: '/home/u', REX_BLOCK: BLOCK }, split = () => ok(SPLIT_MADE), bridge, send, output = { stdout: 'built\n', stderr: '' }, running, copy = { isCopied: true } }: Setting = {},
 ) => {
   const clock = mock.clock(on, { now: 1_000 })
   mock.env(on, env)
@@ -66,6 +71,9 @@ const setUp = (
     asked: 0,
     cwds: [],
     endBridge: () => say(exit),
+    press: action => say({ stream: 'stdout', text: `action ${JSON.stringify(action)}\n` }),
+    copied: [],
+    viewed: [],
     appPanes: [],
     toasts: [],
     states: () => world.sent.map(text => JSON.parse(text) as ViewerState),
@@ -76,6 +84,8 @@ const setUp = (
   on('ui.close', () => ({ value: undefined }))
   on('ui.panes', () => ({ value: [] }))
   on('ui.toast', (_, e) => (world.toasts.push(String((e as { text?: unknown }).text ?? e)), { value: undefined }))
+  on('ui.copy', (_, e) => (world.copied.push(e.text), { value: copy as never }))
+  on('ui.view', (_, e) => (world.viewed.push({ ...e }), { value: {} }) as never)
   on('model.complete', () => (world.asked++, { value: { isAnswered: false, reason: 'aborted' } as never }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugins/shell-lens', CLAUDE_PLUGIN_DATA: DATA, CLAUDE_PID: '4242' } }))
   on('process.run', async (_, e) => {
@@ -291,7 +301,7 @@ test('a send that fails later keeps the pane: the next change sends the whole st
 test('a pane closed by hand is noticed: /shell-lens opens it again', TERMINAL, async ($, on) => {
   const { clock, world } = setUp(on)
   await start($, clock)
-  expect(await typed($, '')).toMatch(/is open in the terminal pane/)
+  expect(await typed($, '')).toMatch(/Keyboard moved to the Bash pane/)
 
   world.endBridge()
   await clock.settle()
@@ -399,4 +409,166 @@ test('the status line counts running commands only once the terminal pane is clo
   expect(await statusLine()).toBe('main\n◐ 1 running')
   finish()
   await ran
+})
+
+const AGENTS = [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }]
+const band = ($: Parameters<TestBody>[0], agentId?: string) =>
+  $.ui.mount({
+    plugin: 'shell-lens',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    requestId: 'above-prompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: agentId === undefined ? {} : { agentId } },
+  })
+
+test('folding a card in the viewer answers with a new state at once', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  await clock.advance(100)
+  const { id } = world.states().at(-1)!.calls[0]!
+  const before = world.sent.length
+
+  world.press({ kind: 'toggle', id })
+  await clock.settle()
+  expect(world.sent.length).toBe(before + 1)
+  expect(world.states().at(-1)!.flippedIds).toEqual([id])
+  world.press({ kind: 'toggle', id })
+  await clock.settle()
+  expect(world.states().at(-1)!.flippedIds).toEqual([])
+})
+
+test('the full output crosses whole only once asked for', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on, { output: { stdout: 'x'.repeat(40_000), stderr: '' } })
+  await start($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  await clock.advance(100)
+  const call = () => world.states().at(-1)!.calls[0]!
+  expect(call().stdout).toHaveLength(16_000)
+
+  world.press({ kind: 'full', id: call().id })
+  await clock.settle()
+  expect(call().stdout).toHaveLength(40_000)
+  expect(world.states().at(-1)!.fullIds).toEqual([call().id])
+  world.press({ kind: 'full', id: call().id })
+  await clock.settle()
+  expect(call().stdout).toHaveLength(16_000)
+})
+
+for (const [copy, said] of [
+  [{ isCopied: true }, 'Command copied'],
+  [{ isCopied: false, reason: 'no clipboard' }, 'Not copied: no clipboard'],
+] as const)
+  test(`copying from the viewer says there: ${said}`, TERMINAL, async ($, on) => {
+    const { clock, world } = setUp(on, { copy })
+    await start($, clock)
+    await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+    await clock.advance(100)
+    const { id } = world.states().at(-1)!.calls[0]!
+
+    for (const n of [1, 2]) {
+      world.press({ kind: 'copy', id })
+      await clock.settle()
+      expect(world.states().at(-1)!.notice).toEqual({ id: n, text: said })
+    }
+    expect(world.copied).toEqual(['make', 'make'])
+    expect(world.toasts).toEqual([])
+  })
+
+test('an action on a call that is gone, or a line that is none, changes nothing', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  world.press({ kind: 'copy', id: 'gone' })
+  world.press('nonsense' as never)
+  await clock.settle()
+
+  expect(world.copied).toEqual([])
+  expect(world.closed).toBe(0)
+})
+
+test('Esc in the viewer gives the keyboard back to the pane Claude Code runs in', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  world.press({ kind: 'leave' })
+  await clock.settle()
+
+  expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', BLOCK])
+})
+
+test("opening a subagent from the viewer moves to Claude Code, which switches on the person's own press there; so does going back", TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  on('agent.list', () => ({ value: AGENTS as never }))
+  await start($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'rg parse', description: 'Find the parser', agentId: 'ag1' })
+
+  world.press({ kind: 'agent', agentId: 'ag1' })
+  await clock.settle()
+  expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', BLOCK])
+  expect(world.viewed).toEqual([])
+  const offered = await band($)
+  expect(await offered.find({ type: 'Button', key: 'view-offer' })).toMatchObject({ props: { label: "Open Explore's conversation", hotkey: '1' } })
+  await offered.press({ key: 'view-offer' })
+  expect(world.viewed).toEqual([{ agentId: 'ag1' }])
+  await offered.unmount()
+
+  world.press({ kind: 'back' })
+  await clock.settle()
+  const back = await band($, 'ag1')
+  await back.press({ key: 'view-offer' })
+  expect(world.viewed).toEqual([{ agentId: 'ag1' }, {}])
+  await back.unmount()
+})
+
+test('an offer left alone goes away', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  on('agent.list', () => ({ value: AGENTS as never }))
+  await start($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'rg parse', description: 'Find the parser', agentId: 'ag1' })
+  world.press({ kind: 'agent', agentId: 'ag1' })
+  await clock.settle()
+  await clock.advance(30_000)
+
+  const after = await band($)
+  expect(await after.find({ type: 'Button', key: 'view-offer' })).toBeUndefined()
+  await after.unmount()
+})
+
+test('/shell-lens focuses the terminal pane once open; /shell-lens full zooms it, opening it first if need be', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+
+  expect(await typed($, '')).toMatch(/Keyboard moved to the Bash pane/)
+  expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', SPLIT])
+  expect(await typed($, 'full')).toMatch(/over the whole window/)
+  expect(rexRuns(world).at(-1)).toEqual(['rex', 'zoom', SPLIT, '--on'])
+  expect(splits(world)).toHaveLength(1)
+
+  await typed($, 'close')
+  await typed($, 'full')
+  expect(splits(world)).toHaveLength(2)
+  expect(rexRuns(world).at(-1)).toEqual(['rex', 'zoom', SPLIT, '--on'])
+  expect(world.appPanes).toEqual([])
+})
+
+test("/shell-lens help lists the viewer's keys", TERMINAL, async ($, on) => {
+  const { clock } = setUp(on)
+  await start($, clock)
+
+  expect(await typed($, 'help')).toMatch(/PgUp PgDn[\s\S]*q +close the pane/)
+  expect(await typed($, 'nope')).toMatch(/Unknown argument: nope[\s\S]*q +close the pane/)
+})
+
+test('the keyboard reaching the hidden button above the prompt, as Ctrl+X Tab takes it there, goes to the terminal pane', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  const above = await band($)
+  expect(await above.find({ type: 'Button', key: 'focus-terminal' })).toBeTruthy()
+  await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'focus-terminal', origin: { kind: 'person' } })
+  expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', SPLIT])
+  await above.unmount()
+
+  await typed($, 'close')
+  const closed = await band($)
+  expect(await closed.find({ type: 'Button', key: 'focus-terminal' })).toBeUndefined()
+  await closed.unmount()
 })

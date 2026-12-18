@@ -1,18 +1,21 @@
 import { atom, memberOf, read, update } from 'claude-code'
 import type { CoreEngineInterface, Elements, EngineInterface, Register, StateDollar, UiCopyArgs } from 'claude-code'
 
-import type { BashCall, ViewerState } from '../types'
+import type { BashCall, ViewerAction, ViewerState, ViewOffer } from '../types'
 import {
   ARGUMENT_HINT,
   CLOSED,
   COMMAND,
   DESCRIPTION,
   fallbackText,
+  notReachedText,
   openedText,
   settingsText,
   subcommand,
-  TERMINAL_OPEN,
+  TERMINAL_FOCUSED,
   TERMINAL_OPENED,
+  TERMINAL_USAGE,
+  TERMINAL_ZOOMED,
   unknownText,
   USAGE,
   type Subcommand,
@@ -34,6 +37,9 @@ const PARSED_MAX = 2 * KEEP_CALLS
 const ASKED_MAX = 2 * KEEP_CALLS
 const POLL_MS = 2_000
 const POLL_FOR_MS = 30 * 60_000
+// A bare 1 typed in the empty prompt takes the offer: it does not stay there for a later 1.
+const OFFER_MS = 30_000
+const FOCUS_TERMINAL = 'focus-terminal'
 const SHELL_FENCES =new Set(['', 'bash', 'sh', 'zsh', 'shell', 'console', 'fish'])
 
 // The state the hooks read and write here. The calls, the subagents' labels and the history kept
@@ -45,6 +51,7 @@ const summaries = atom({ plugin: 'shell-lens', key: 'summaries' } as const, '')
 const paneShown = atom({ plugin: 'shell-lens', key: 'paneShown' } as const, true)
 const terminalOpen = atom({ plugin: 'shell-lens', key: 'terminalOpen' } as const, false)
 const fallbackTold = atom({ plugin: 'shell-lens', key: 'fallbackTold' } as const, false)
+const viewOffer = atom({ plugin: 'shell-lens', key: 'viewOffer' } as const, null)
 const inlineOpened = atom({ plugin: 'shell-lens', key: 'inlineOpened' } as const, [])
 const asking = atom({ plugin: 'shell-lens', key: 'asking' } as const, [])
 const asked = atom({ plugin: 'shell-lens', key: 'asked' } as const, [])
@@ -78,6 +85,11 @@ const marks = (
     </Box>
   )
 
+const copyCommand = async ($: Pick<CoreEngineInterface, 'ui'>, call: BashCall, surface: UiCopyArgs['surface']) => {
+  const copied = await $.ui.copy({ text: call.command, surface })
+  return copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`
+}
+
 const actionsFor = (
   $: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model' | 'ui'>,
   surface: UiCopyArgs['surface'],
@@ -91,10 +103,7 @@ const actionsFor = (
     if (isOpening) explainCall($, call, isWorth(call))
   },
   toggleFull: id => update($, full, flip(id)),
-  copy: async call => {
-    const copied = await $.ui.copy({ text: call.command, surface })
-    $.ui.toast(copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`)
-  },
+  copy: async call => $.ui.toast(await copyCommand($, call, surface)),
   // Puts the agent's transcript in the main view, as /tasks does; the pane then follows it.
   openAgent: async agentId => {
     const shown = await $.ui.view({ agentId })
@@ -112,12 +121,13 @@ const runCommand = async (
   $: StateDollar & Pick<CoreEngineInterface, 'ui' | 'config'>,
   sub: Subcommand | null,
   args: string,
+  usage: string,
 ): Promise<string> => {
   switch (sub) {
     case null:
-      return unknownText(args)
+      return unknownText(args, usage)
     case 'help':
-      return USAGE
+      return usage
     case 'settings':
       return settingsText(await $.config.list())
     case 'close':
@@ -130,11 +140,20 @@ const runCommand = async (
   }
 }
 
-// The terminal pane's state, besides the calls: the session's folder, the view and the options.
-type Frame = { cwd: string; viewAgent: string | undefined; outputLines: number }
+// The terminal pane's state, besides the calls: the session's folder, the view, the options and the
+// last action's answer.
+type Frame = { cwd: string; viewAgent: string | undefined; outputLines: number; notice: ViewerState['notice'] }
+
+// What the terminal pane needs from this load of the mod.
+type Feed = {
+  frame: () => Frame
+  isWorthAsking: (call: BashCall) => boolean
+  // Shown in the pane for a moment, with its next state.
+  say: (text: string) => void
+}
 
 const viewerState = async ($: StateDollar & Pick<CoreEngineInterface, 'clock'>, frame: () => Frame): Promise<ViewerState> => {
-  const { cwd, viewAgent, outputLines } = frame()
+  const { cwd, viewAgent, outputLines, notice } = frame()
   const { calls: all, labels } = await allCalls($)
   return {
     cwd,
@@ -143,6 +162,47 @@ const viewerState = async ($: StateDollar & Pick<CoreEngineInterface, 'clock'>, 
     view: viewAgent === undefined ? {} : { agentId: viewAgent },
     outputLines,
     now: await $.clock.now(),
+    flippedIds: await read($, toggled),
+    fullIds: await read($, full),
+    notice,
+  }
+}
+
+// The engine moves its view for the person's own press alone, as the viewed agent takes the prompt's
+// next Enter; a key pressed in the viewer is none to it. The switch is offered above the prompt
+// instead, where the keyboard goes, and the press there is theirs.
+const offerView = async ($: StateDollar & Pick<CoreEngineInterface, 'clock'>, agentId: string | undefined) => {
+  const { labels } = await allCalls($)
+  const id = await $.clock.now()
+  const label =
+    agentId === undefined ? 'Back to the main conversation' : `Open ${(labels[agentId] ?? 'subagent').split(': ')[0]!}'s conversation`
+  await update($, viewOffer, (): ViewOffer => ({ id, label, ...(agentId === undefined ? {} : { agentId }) }))
+  $.clock.after(OFFER_MS, () => void update($, viewOffer, offer => (offer?.id === id ? null : offer)).catch(() => undefined))
+  await terminal?.focusClaude()
+}
+
+const actOnCall = async ($: EngineInterface, kind: 'toggle' | 'full' | 'copy', id: string, { frame, isWorthAsking, say }: Feed) => {
+  const list = shownCalls((await allCalls($)).calls, frame().viewAgent)
+  const call = list.find(c => c.id === id)
+  if (call === undefined) return
+  if (kind === 'copy') return say(await copyCommand($, call, 'terminal'))
+  const isOpen = isOpenIn(list, await read($, toggled))
+  const actions = actionsFor($, 'terminal', flipped => update($, toggled, flip(flipped)), isOpen, isWorthAsking)
+  await (kind === 'full' ? actions.toggleFull(id) : actions.toggle(call))
+}
+
+const act = async ($: EngineInterface, action: ViewerAction, feed: Feed) => {
+  switch (action.kind) {
+    case 'toggle':
+    case 'full':
+    case 'copy':
+      return actOnCall($, action.kind, action.id, feed)
+    case 'agent':
+      return offerView($, action.agentId)
+    case 'back':
+      return offerView($, undefined)
+    case 'leave':
+      await terminal?.focusClaude()
   }
 }
 
@@ -157,10 +217,13 @@ const forgetTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>, 
 // One opening at a time: the session's start and /shell-lens may ask together. Resolves why the
 // terminal pane did not open, or null once it is open.
 let opening: Promise<string | null> | null = null
-const openTerminal = ($: EngineInterface, frame: () => Frame) => {
+const openTerminal = ($: EngineInterface, feed: Feed) => {
   if (terminal !== null) return Promise.resolve(null)
   opening ??= (async () => {
-    const opened = await openTerminalPane($, () => viewerState($, frame)).catch((error: unknown) => ({
+    const opened = await openTerminalPane($, {
+      snapshot: () => viewerState($, feed.frame),
+      act: action => act($, action, feed),
+    }).catch((error: unknown) => ({
       reason: error instanceof Error ? error.message : String(error),
     }))
     if ('reason' in opened) return opened.reason
@@ -179,8 +242,7 @@ const openTerminal = ($: EngineInterface, frame: () => Frame) => {
   return opening
 }
 
-// Zooming the terminal pane (full) comes with its keys: for now it opens it as a bare /shell-lens does.
-const runTerminalCommand = async ($: EngineInterface, sub: '' | 'full' | 'close', frame: () => Frame) => {
+const runTerminalCommand = async ($: EngineInterface, sub: '' | 'full' | 'close', feed: Feed) => {
   if (sub === 'close') {
     // Typed while it opens: wait for the pane, to close it.
     await opening
@@ -193,9 +255,13 @@ const runTerminalCommand = async ($: EngineInterface, sub: '' | 'full' | 'close'
     await refreshPaneShown($)
     return CLOSED
   }
-  if (terminal !== null) return TERMINAL_OPEN
-  const reason = await openTerminal($, frame)
-  if (reason === null) return TERMINAL_OPENED
+  const wasOpen = terminal !== null
+  const reason = await openTerminal($, feed)
+  if (reason === null) {
+    if (sub === 'full') return (await terminal?.zoom()) ? TERMINAL_ZOOMED : notReachedText('zoom')
+    if (!wasOpen) return TERMINAL_OPENED
+    return (await terminal?.focus()) ? TERMINAL_FOCUSED : notReachedText('focus')
+  }
   const opened = await $.ui.open({ id: PANE, title: TITLE, ...(sub === 'full' ? { placement: 'full' as const } : {}) })
   return `${fallbackText(reason)}\n${openedText(sub === 'full', opened)}`
 }
@@ -262,7 +328,14 @@ export const register: Register = (on, options) => {
   let cwd = '/'
   // The transcript on screen, as the AbovePrompt site last saw it: the terminal pane follows it.
   let viewAgent: string | undefined
-  const frame = (): Frame => ({ cwd, viewAgent, outputLines })
+  let notice: ViewerState['notice'] = null
+  const feed: Feed = {
+    frame: () => ({ cwd, viewAgent, outputLines, notice }),
+    isWorthAsking,
+    say: text => {
+      notice = { id: (notice?.id ?? 0) + 1, text }
+    },
+  }
   // The other modes ask as each command starts.
   const isWorthAskingLate = (call: BashCall) => transcriptMode === 'inline' && isWorthAsking(call)
 
@@ -276,7 +349,7 @@ export const register: Register = (on, options) => {
     if (isOpening && paneMode === 'app') void $.ui.open({ id: PANE, title: TITLE })
     // `claude -p` run from a Rex pane inherits REX_BLOCK: with nobody to look, it opens nothing.
     if (isOpening && paneMode === 'terminal' && e.isInteractive)
-      void openTerminal($, frame).then(async reason => {
+      void openTerminal($, feed).then(async reason => {
         if (reason === null) return askForTerminal($, viewAgent, isWorthAskingLate)
         if (!(await read($, fallbackTold))) {
           await update($, fallbackTold, () => true)
@@ -286,6 +359,8 @@ export const register: Register = (on, options) => {
       })
     // A reload runs this again and drops the requests in flight: no card goes on waiting for them.
     await update($, asking, () => [])
+    // Nor does an offer, whose timer the reload dropped.
+    await update($, viewOffer, () => null)
 
     $.clock.every(1_000, () => {
       void (async () => {
@@ -320,22 +395,56 @@ export const register: Register = (on, options) => {
   on('command.run', { command: COMMAND }, async ($, e) => {
     const sub = subcommand(e.args)
     const isTerminalPane = paneMode === 'terminal' && (sub === '' || sub === 'full' || sub === 'close')
-    const text = isTerminalPane ? await runTerminalCommand($, sub, frame) : await runCommand($, sub, e.args)
+    const text = isTerminalPane ? await runTerminalCommand($, sub, feed) : await runCommand($, sub, e.args, paneMode === 'terminal' ? TERMINAL_USAGE : USAGE)
     if (isTerminalPane) await askForTerminal($, viewAgent, isWorthAskingLate).catch(() => undefined)
     return { text, isTextDisplayOnly: true as const }
   })
 
   if (paneMode === 'terminal') {
-    // A site re-runs its hooks when the view changes: this one tells the terminal pane, drawing
-    // nothing. Another surface, such as the desktop app, has a view of its own.
+    // A site re-runs its hooks when the view changes: this one tells the terminal pane. Another
+    // surface, such as the desktop app, has a view of its own.
     on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-      if (e.surface === 'terminal' && e.props.view.agentId !== viewAgent) {
+      if (e.surface !== 'terminal') return next(e)
+      if (e.props.view.agentId !== viewAgent) {
         viewAgent = e.props.view.agentId
         terminal?.changed()
         await askForTerminal($, viewAgent, isWorthAskingLate)
       }
-      return next(e)
+      const offer = await read($, viewOffer)
+      const isOpen = await read($, terminalOpen)
+      if (e.props.hasSurvey) return next(e)
+      const { Box, Button } = $.ui.resolve(e)
+      if (offer !== null && offer.agentId !== e.props.view.agentId) {
+        const { agentId } = offer
+        return (
+          <Box>
+            <Button
+              key="view-offer"
+              plain
+              hotkey="1"
+              label={offer.label}
+              onPress={async () => {
+                const shown = await $.ui.view(agentId === undefined ? {} : { agentId })
+                if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
+                await update($, viewOffer, () => null)
+              }}
+            />
+          </Box>
+        )
+      }
+      if (!isOpen) return next(e)
+      // Ctrl+X Tab is a chord of the engine's own, which no hook on keys hears: it moves the keyboard
+      // to the first button above the prompt, this one, drawn nowhere, and ui.focus hears that.
+      return (
+        <Box display="none">
+          <Button key={FOCUS_TERMINAL} plain label="Bash pane" onPress={() => terminal?.focus()} />
+        </Box>
+      )
     }).catch(($, e, next) => next(e))
+
+    on('ui.focus', { component: 'AbovePrompt', element: FOCUS_TERMINAL }, async ($, e, next) =>
+      (await terminal?.focus()) ? {} : next(e),
+    ).catch(($, e, next) => next(e))
 
     // Every change to the calls or their agents' labels ends in `saved`, what a resume brings back included.
     on('state.set', { plugin: 'shell-lens', key: 'saved' }, async ($, e, next) => {

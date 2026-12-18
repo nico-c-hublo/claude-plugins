@@ -1,5 +1,6 @@
-import { connect } from 'node:net'
+import { connect, type Socket } from 'node:net'
 
+import type { ViewerAction } from '../../types'
 import { lineReader } from './lines'
 import { withDefaults, type ViewerState } from './view'
 
@@ -8,15 +9,17 @@ const RETRY_MS = 50
 const WAIT_MS = 5_000
 
 // Reads each state the bridge relays, then calls `onEnd` once the bridge closes, or once it never
-// answered: either way the viewer is done.
+// answered: either way the viewer is done. Returns how to send the person's actions back.
 export const follow = (path: string, onState: (state: ViewerState) => void, onEnd: () => void, waitMs = WAIT_MS) => {
   const startedAt = Date.now()
+  let connected: Socket | null = null
   const attempt = () => {
     let isConnected = false
     const socket = connect(path)
     socket.setEncoding('utf8')
     socket.on('connect', () => {
       isConnected = true
+      connected = socket
     })
     socket.on(
       'data',
@@ -33,6 +36,7 @@ export const follow = (path: string, onState: (state: ViewerState) => void, onEn
     })
   }
   attempt()
+  return (action: ViewerAction) => void connected?.write(`${JSON.stringify(action)}\n`)
 }
 
 // A line that is no state is skipped: the next whole state replaces it.

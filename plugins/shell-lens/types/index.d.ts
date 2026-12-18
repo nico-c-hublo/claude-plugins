@@ -41,7 +41,23 @@ export type ViewerState = {
   // The mod's clock when it sent the state: elapsed times count on from it, whatever the viewer's
   // machine's clock says.
   now: number
+  // The cards the person flipped from the default, and those showing their full output. The mod keeps
+  // them, as for the in-app pane, so a reload's new viewer opens on the same cards.
+  flippedIds: string[]
+  fullIds: string[]
+  // What the last action came to, each with a number of its own: the same text twice is said twice.
+  notice: { id: number; text: string } | null
 }
+
+// What the person did in the viewer, sent back to the mod, which answers with a new state.
+export type ViewerAction =
+  | { kind: 'toggle' | 'full' | 'copy'; id: string }
+  | { kind: 'agent'; agentId: string }
+  | { kind: 'back' | 'leave' }
+
+// A switch of Claude Code's view asked for in the viewer, offered above the prompt; no agentId is
+// the main conversation.
+export type ViewOffer = { id: number; agentId?: string; label: string }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -64,6 +80,7 @@ declare module 'claude-code' {
       terminalOpen: boolean
       // Whether the person was told why the terminal pane did not open: once a session, reloads included.
       fallbackTold: boolean
+      viewOffer: ViewOffer | null
       // In the inline transcript mode, the calls whose card the person opened there: a card is
       // folded to its header until then.
       inlineOpened: string[]
