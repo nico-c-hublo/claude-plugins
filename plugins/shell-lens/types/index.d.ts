@@ -60,6 +60,8 @@ declare module 'claude-code' {
       saved: Shaped<{ calls: BashCall[]; agents: AgentLabels }>
       // Whether the pane is drawn and in front; the status line counts running commands otherwise.
       paneShown: boolean
+      // Whether the terminal pane is open: a reload ends it, and opens it again.
+      terminalOpen: boolean
       // In the inline transcript mode, the calls whose card the person opened there: a card is
       // folded to its header until then.
       inlineOpened: string[]

@@ -13,11 +13,11 @@ export async function rex($: $): Promise<Host | null> {
 
     // Returns at once with the new block's id; --shell=none runs the viewer itself, so the block
     // closes when it exits.
-    open: async argv => {
+    open: async (argv, cwd) => {
       const ran = await $.process
         .run([
           'rex', 'split', '-b', block, '--split=right', '--ratio', RATIO, '--focus=false',
-          '--label', 'shell-lens', '--shell=none', '--json', '--', ...argv,
+          '--cwd', cwd, '--label', 'shell-lens', '--shell=none', '--json', '--', ...argv,
         ])
         .catch(() => null)
       if (ran === null || ran.exitCode !== 0) return null

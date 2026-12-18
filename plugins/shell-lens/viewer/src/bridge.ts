@@ -1,15 +1,24 @@
-import { rmSync, statSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
-import { createInterface } from 'node:readline'
-import type { Readable } from 'node:stream'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+import { lineReader } from './lines'
+
+// What the mod reads on the bridge's output, a line each: where it listens, then that the viewer came.
+export const READY = 'ready '
+export const CONNECTED = 'connected'
+
+// A folder of its own, open to this user alone: the states hold the commands' output. A path no other
+// bridge has used, as closing a socket removes whatever file stands at its path by then.
+export const privateSocketPath = () => join(mkdtempSync(join(tmpdir(), 'shell-lens-')), 'bridge.sock')
 
 // The mod's end of the terminal pane: each line on its input is a whole state, relayed to the
-// viewers connected to the socket, and the last one again to a viewer that connects late. Its input
-// closing (Claude Code ended, a crash included) ends it, and closing the socket ends the viewer.
-export const bridge = (path: string, input: Readable = process.stdin) => {
+// viewer, and the last one again to a viewer that connects late. It ends with its input (Claude Code
+// ended, a crash included), which ends the viewer, or once its viewer left (the pane was closed).
+export const bridge = (path: string, input: NodeJS.ReadableStream, output: NodeJS.WritableStream) => {
   const viewers = new Set<Socket>()
   let latest: string | null = null
-  let inode: number | null = null
   let isEnded = false
   let ended: () => void = () => undefined
   let failed: (error: Error) => void = () => undefined
@@ -17,47 +26,44 @@ export const bridge = (path: string, input: Readable = process.stdin) => {
     ended = resolve
     failed = reject
   })
-
-  const server = createServer(socket => {
-    viewers.add(socket)
-    socket.on('close', () => viewers.delete(socket))
-    socket.on('error', () => socket.destroy())
-    if (latest !== null) socket.write(latest)
-  })
-  const lines = createInterface({ input, crlfDelay: Infinity })
+  const removeFolder = () => rmSync(dirname(path), { recursive: true, force: true })
 
   const end = () => {
     if (isEnded) return
     isEnded = true
-    lines.close()
     for (const viewer of viewers) viewer.destroy()
     server.close(() => {
-      // A bridge started after this one, for the same session, may hold the path by now.
-      try {
-        if (inode !== null && statSync(path).ino === inode) rmSync(path)
-      } catch {
-        // Already gone.
-      }
+      removeFolder()
       ended()
     })
   }
 
+  const server = createServer(viewer => {
+    viewers.add(viewer)
+    viewer.on('close', () => {
+      viewers.delete(viewer)
+      if (viewers.size === 0) end()
+    })
+    viewer.on('error', () => viewer.destroy())
+    if (latest !== null) viewer.write(latest)
+    output.write(`${CONNECTED}\n`)
+  })
   server.on('error', error => {
     isEnded = true
-    lines.close()
+    removeFolder()
     failed(error)
   })
-  // Left by a session of the same process id that ended without cleaning up.
-  rmSync(path, { force: true })
-  server.listen(path, () => {
-    inode = statSync(path).ino
-  })
-  lines.on('line', line => {
-    if (line === '') return
-    latest = `${line}\n`
-    for (const viewer of viewers) viewer.write(latest)
-  })
-  lines.on('close', end)
+  server.listen(path, () => output.write(`${READY}${path}\n`))
+
+  input.setEncoding('utf8')
+  input.on(
+    'data',
+    lineReader(line => {
+      latest = `${line}\n`
+      for (const viewer of viewers) viewer.write(latest)
+    }),
+  )
+  input.on('end', end)
 
   return { closed, end }
 }

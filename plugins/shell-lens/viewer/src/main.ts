@@ -5,11 +5,11 @@ import { render, renderToString } from 'ink'
 import { createElement as el } from 'react'
 
 import { App, drawOnce, Live } from './app'
-import { bridge } from './bridge'
+import { bridge, privateSocketPath } from './bridge'
 import { follow } from './follow'
 import { withDefaults, type ViewerState } from './view'
 
-const USAGE = ['Usage: viewer.js <state.json>   draw a state', '       viewer.js <socket>       draw each state the bridge sends', '       viewer.js --bridge <socket>'].join('\n')
+const USAGE = ['Usage: viewer.js <state.json>   draw a state', '       viewer.js <socket>       draw each state the bridge sends', '       viewer.js --bridge           relay states, saying on which socket'].join('\n')
 const DEFAULT_COLUMNS = 80
 
 const readState = (path: string): ViewerState => {
@@ -35,8 +35,9 @@ const fail = (message: string) => {
 
 const columnsWhenPiped = () => Number(process.env.COLUMNS) || DEFAULT_COLUMNS
 
-const runBridge = (path: string) => {
-  const { closed, end } = bridge(path)
+const runBridge = () => {
+  const path = privateSocketPath()
+  const { closed, end } = bridge(path, process.stdin, process.stdout)
   for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) process.on(signal, end)
   closed.then(
     () => process.exit(0),
@@ -66,14 +67,13 @@ const runLive = (path: string) => {
 }
 
 const main = (args: string[]) => {
-  const [first, second] = args
+  const [first] = args
   if (first === undefined || first === '--help') {
     process.stderr.write(`${USAGE}\n`)
     return first === undefined ? 2 : 0
   }
   if (first === '--bridge') {
-    if (second === undefined) return fail('--bridge: no socket path')
-    runBridge(second)
+    runBridge()
     return null
   }
   if (!isFile(first)) {

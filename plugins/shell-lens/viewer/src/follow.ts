@@ -1,5 +1,6 @@
 import { connect } from 'node:net'
 
+import { lineReader } from './lines'
 import { withDefaults, type ViewerState } from './view'
 
 // The bridge may not listen yet when the viewer starts: it tries again until then.
@@ -11,22 +12,19 @@ const WAIT_MS = 5_000
 export const follow = (path: string, onState: (state: ViewerState) => void, onEnd: () => void, waitMs = WAIT_MS) => {
   const startedAt = Date.now()
   const attempt = () => {
-    let buffer = ''
     let isConnected = false
     const socket = connect(path)
     socket.setEncoding('utf8')
     socket.on('connect', () => {
       isConnected = true
     })
-    socket.on('data', (piece: string) => {
-      buffer += piece
-      for (let at = buffer.indexOf('\n'); at >= 0; at = buffer.indexOf('\n')) {
-        const line = buffer.slice(0, at)
-        buffer = buffer.slice(at + 1)
+    socket.on(
+      'data',
+      lineReader(line => {
         const state = parse(line)
         if (state !== null) onState(state)
-      }
-    })
+      }),
+    )
     // A 'close' follows every error.
     socket.on('error', () => undefined)
     socket.on('close', () => {

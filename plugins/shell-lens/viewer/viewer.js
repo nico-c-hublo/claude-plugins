@@ -14180,7 +14180,7 @@ Object.assign(globalThis, {
 });
 
 // viewer/src/main.ts
-import { readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
+import { readFileSync as readFileSync2, statSync } from "node:fs";
 init_react_production();
 
 // viewer/src/app.ts
@@ -15779,66 +15779,75 @@ var person = { flippedIds: [], fullIds: [] }, App2 = ({ state }) => {
 }, drawOnce = (state, columns) => screen(state, { columns, now: state.now, person });
 
 // viewer/src/bridge.ts
-import { rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
-import { createInterface } from "node:readline";
-var bridge = (path, input = process.stdin) => {
-  let viewers = /* @__PURE__ */ new Set, latest = null, inode = null, isEnded = !1, ended = () => {
+import { tmpdir } from "node:os";
+import { dirname, join as join2 } from "node:path";
+
+// viewer/src/lines.ts
+var lineReader = (onLine) => {
+  let rest = "";
+  return (piece) => {
+    rest += piece;
+    for (let at = rest.indexOf(`
+`);at >= 0; at = rest.indexOf(`
+`)) {
+      let line = rest.slice(0, at);
+      if (rest = rest.slice(at + 1), line !== "")
+        onLine(line);
+    }
+  };
+};
+
+// viewer/src/bridge.ts
+var READY = "ready ", CONNECTED = "connected", privateSocketPath = () => join2(mkdtempSync(join2(tmpdir(), "shell-lens-")), "bridge.sock"), bridge = (path, input, output) => {
+  let viewers = /* @__PURE__ */ new Set, latest = null, isEnded = !1, ended = () => {
     return;
   }, failed = () => {
     return;
   }, closed = new Promise((resolve, reject) => {
     ended = resolve, failed = reject;
-  }), server = createServer((socket) => {
-    if (viewers.add(socket), socket.on("close", () => viewers.delete(socket)), socket.on("error", () => socket.destroy()), latest !== null)
-      socket.write(latest);
-  }), lines = createInterface({ input, crlfDelay: 1 / 0 }), end = () => {
+  }), removeFolder = () => rmSync(dirname(path), { recursive: !0, force: !0 }), end = () => {
     if (isEnded)
       return;
-    isEnded = !0, lines.close();
+    isEnded = !0;
     for (let viewer of viewers)
       viewer.destroy();
     server.close(() => {
-      try {
-        if (inode !== null && statSync(path).ino === inode)
-          rmSync(path);
-      } catch {}
-      ended();
+      removeFolder(), ended();
     });
-  };
+  }, server = createServer((viewer) => {
+    if (viewers.add(viewer), viewer.on("close", () => {
+      if (viewers.delete(viewer), viewers.size === 0)
+        end();
+    }), viewer.on("error", () => viewer.destroy()), latest !== null)
+      viewer.write(latest);
+    output.write(`${CONNECTED}
+`);
+  });
   return server.on("error", (error) => {
-    isEnded = !0, lines.close(), failed(error);
-  }), rmSync(path, { force: !0 }), server.listen(path, () => {
-    inode = statSync(path).ino;
-  }), lines.on("line", (line) => {
-    if (line === "")
-      return;
+    isEnded = !0, removeFolder(), failed(error);
+  }), server.listen(path, () => output.write(`${READY}${path}
+`)), input.setEncoding("utf8"), input.on("data", lineReader((line) => {
     latest = `${line}
 `;
     for (let viewer of viewers)
       viewer.write(latest);
-  }), lines.on("close", end), { closed, end };
+  })), input.on("end", end), { closed, end };
 };
 
 // viewer/src/follow.ts
 import { connect } from "node:net";
 var RETRY_MS = 50, WAIT_MS = 5000, follow = (path, onState, onEnd, waitMs = WAIT_MS) => {
   let startedAt = Date.now(), attempt = () => {
-    let buffer = "", isConnected = !1, socket = connect(path);
+    let isConnected = !1, socket = connect(path);
     socket.setEncoding("utf8"), socket.on("connect", () => {
       isConnected = !0;
-    }), socket.on("data", (piece) => {
-      buffer += piece;
-      for (let at = buffer.indexOf(`
-`);at >= 0; at = buffer.indexOf(`
-`)) {
-        let line = buffer.slice(0, at);
-        buffer = buffer.slice(at + 1);
-        let state = parse(line);
-        if (state !== null)
-          onState(state);
-      }
-    }), socket.on("error", () => {
+    }), socket.on("data", lineReader((line) => {
+      let state = parse(line);
+      if (state !== null)
+        onState(state);
+    })), socket.on("error", () => {
       return;
     }), socket.on("close", () => {
       if (!isConnected && Date.now() - startedAt < waitMs)
@@ -15857,7 +15866,7 @@ var RETRY_MS = 50, WAIT_MS = 5000, follow = (path, onState, onEnd, waitMs = WAIT
 };
 
 // viewer/src/main.ts
-var USAGE = ["Usage: viewer.js <state.json>   draw a state", "       viewer.js <socket>       draw each state the bridge sends", "       viewer.js --bridge <socket>"].join(`
+var USAGE = ["Usage: viewer.js <state.json>   draw a state", "       viewer.js <socket>       draw each state the bridge sends", "       viewer.js --bridge           relay states, saying on which socket"].join(`
 `), DEFAULT_COLUMNS = 80, readState = (path) => {
   try {
     return withDefaults(JSON.parse(readFileSync2(path, "utf8")));
@@ -15866,14 +15875,14 @@ var USAGE = ["Usage: viewer.js <state.json>   draw a state", "       viewer.js <
   }
 }, isFile = (path) => {
   try {
-    return statSync2(path).isFile();
+    return statSync(path).isFile();
   } catch {
     return !1;
   }
 }, fail = (message) => (process.stderr.write(`${message}
 ${USAGE}
-`), 1), columnsWhenPiped = () => Number(process.env.COLUMNS) || DEFAULT_COLUMNS, runBridge = (path) => {
-  let { closed, end } = bridge(path);
+`), 1), columnsWhenPiped = () => Number(process.env.COLUMNS) || DEFAULT_COLUMNS, runBridge = () => {
+  let path = privateSocketPath(), { closed, end } = bridge(path, process.stdin, process.stdout);
   for (let signal of ["SIGTERM", "SIGHUP", "SIGINT"])
     process.on(signal, end);
   closed.then(() => process.exit(0), (error) => {
@@ -15891,15 +15900,12 @@ ${USAGE}
     app.unmount(), app.waitUntilExit().finally(() => process.exit(0));
   }, app = render_default($createElement(Live, { feed: (draw) => follow(path, draw, close) }), { alternateScreen: !0 });
 }, main = (args) => {
-  let [first, second] = args;
+  let [first] = args;
   if (first === void 0 || first === "--help")
     return process.stderr.write(`${USAGE}
 `), first === void 0 ? 2 : 0;
-  if (first === "--bridge") {
-    if (second === void 0)
-      return fail("--bridge: no socket path");
-    return runBridge(second), null;
-  }
+  if (first === "--bridge")
+    return runBridge(), null;
   if (!isFile(first))
     return runLive(first), null;
   let state;

@@ -7,8 +7,8 @@ export type $ = EngineInterface
 
 export type Host = {
   name: string
-  // Opens a pane right of Claude Code's, without taking focus, running `argv`; resolves its id,
-  // or null when the multiplexer refused. The pane closes when its program exits.
-  open: (argv: string[]) => Promise<string | null>
+  // Opens a pane right of Claude Code's, without taking focus, running `argv` in `cwd`; resolves its
+  // id, or null when the multiplexer refused. The pane closes when its program exits.
+  open: (argv: string[], cwd: string) => Promise<string | null>
   close: (paneId: string) => Promise<void>
 }
