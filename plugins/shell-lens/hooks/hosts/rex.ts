@@ -7,6 +7,10 @@ const RATIO = '35'
 export async function rex($: $): Promise<Host | null> {
   const block = await $.env.get('REX_BLOCK')
   if (!block) return null
+  const isDone = async (argv: string[]) => {
+    const ran = await $.process.run(['rex', ...argv]).catch(() => null)
+    return ran !== null && ran.exitCode === 0
+  }
 
   return {
     name: 'Rex',
@@ -32,5 +36,10 @@ export async function rex($: $): Promise<Host | null> {
     close: async paneId => {
       await $.process.run(['rex', 'block', 'close', paneId])
     },
+
+    // Rex focuses the block it zooms, and unzooms when another one of the window is focused.
+    focus: paneId => isDone(['focus', paneId]),
+    zoom: paneId => isDone(['zoom', paneId, '--on']),
+    focusClaude: () => isDone(['focus', block]),
   }
 }

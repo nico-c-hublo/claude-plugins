@@ -1,8 +1,9 @@
-import { Box as InkBox, Text as InkText, type TextProps as InkTextProps } from 'ink'
-import { Children, createElement as el, useEffect, useState, type ReactNode } from 'react'
+import { Box as InkBox, Text as InkText, useInput, type TextProps as InkTextProps } from 'ink'
+import { Children, createContext, createElement as el, useContext, useEffect, useState, type ReactNode } from 'react'
 
 import type { CardElements } from '../../hooks/card'
 import { highlight } from './highlight'
+import { ScrollerContext } from './scroll'
 
 type Props = Record<string, unknown> & { children?: ReactNode }
 
@@ -29,10 +30,35 @@ const paint = (color: unknown) => (typeof color === 'string' ? (THEME[color] ?? 
 const basisOf = ({ flexGrow, flexShrink, flexBasis, width }: Props) =>
   Number(flexGrow) > 0 && Number(flexShrink) > 0 && flexBasis === undefined && width === undefined ? { flexBasis: 0 } : {}
 
-// Ink has no pointer, and no scrolling of its own: a box that would scroll keeps what fits.
+// Each child is measured for the app, which moves the keyboard from one to the next.
+const ScrollBox = ({ children, ...rest }: Props) => {
+  const scroller = useContext(ScrollerContext)
+  if (scroller === null) return el(InkBox, { ...rest, overflow: 'hidden' }, children)
+  const { offset, viewport, items } = scroller
+  return el(
+    InkBox,
+    { ...rest, ref: viewport, overflow: 'hidden', flexGrow: 1, flexShrink: 1, flexBasis: 0, contentOffsetY: offset },
+    ...Children.toArray(children).map((child, i) =>
+      el(
+        InkBox,
+        {
+          key: i,
+          flexDirection: 'column',
+          flexShrink: 0,
+          ref: node => {
+            items.current[i] = node
+          },
+        },
+        child,
+      ),
+    ),
+  )
+}
+
+// Ink has no pointer, and no scrolling of its own.
 const Box = ({ hover, overflowX, overflowY, mono, blur, anchor, borderColor, backgroundColor, children, ...rest }: Props) =>
   el(
-    InkBox,
+    (overflowY === 'scroll' ? ScrollBox : InkBox) as typeof InkBox,
     {
       ...rest,
       ...basisOf(rest),
@@ -93,10 +119,29 @@ const Progress = ({ label, color }: Props) => {
   return el(InkText, null, el(InkText, { color: paint(color) }, FRAMES[frame]), ` ${String(label)}`)
 }
 
+// Whether a keyboard is there to press the buttons: not when piped.
+export const KeysContext = createContext(false)
+
+const FOCUS_BAR = { left: '▌', topLeft: '', top: '', topRight: '', right: '', bottomRight: '', bottom: '', bottomLeft: '' }
+const FOCUSED = { borderStyle: FOCUS_BAR, borderTop: false, borderRight: false, borderBottom: false, borderLeftColor: ACCENT }
+
 // A button holding elements is a card: the terminal keeps one column at its left, where the focus
-// draws its bar. Pressing comes with the viewer's keys.
-const Button = ({ label, hotkey, plain, dimColor, variant, children }: Props) => {
-  if (Children.count(children) > 0) return el(InkBox, { flexDirection: 'column', paddingLeft: 1 }, children)
+// draws its bar.
+const Button = ({ label, hotkey, plain, dimColor, variant, autoFocus, onPress, children }: Props) => {
+  const hasKeys = useContext(KeysContext)
+  useInput(
+    (input, key) => {
+      if (key.eventType !== 'release' && !key.ctrl && !key.meta && input.toLowerCase() === hotkey) (onPress as () => unknown)()
+    },
+    { isActive: hasKeys && hotkey !== undefined },
+  )
+  if (Children.count(children) > 0)
+    return el(
+      InkBox,
+      { flexDirection: hotkey ? 'row' : 'column', ...(autoFocus ? FOCUSED : { paddingLeft: 1 }) },
+      ...(hotkey ? [el(InkText, null, el(InkText, { color: ACCENT }, String(hotkey)), ': ')] : []),
+      children,
+    )
   const text = el(InkText, { dimColor: dimColor === true, bold: variant === 'primary' }, String(label ?? ''))
   if (plain) return el(InkText, null, ...(hotkey ? [el(InkText, { color: ACCENT }, String(hotkey)), ': '] : []), text)
   return el(InkText, null, '[', text, ']')

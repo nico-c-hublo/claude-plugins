@@ -2,22 +2,24 @@ import { describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { render, renderToString } from 'ink'
 import { createElement as el, type ReactElement } from 'react'
 
+import type { ViewerAction } from '../../types'
 import { App, Live } from '../src/app'
 import { highlight } from '../src/highlight'
-import { screen, type ViewerState } from '../src/view'
+import { screen, withDefaults, type ViewerState } from '../src/view'
 import fixture from './fixture.json'
 
-const STATE = fixture as ViewerState
+const STATE = withDefaults(fixture as Partial<ViewerState>)
 const ESCAPES = /\x1b\[[0-9;]*m|\x1b\]8;;[^\x07]*\x07/g
 const ID = { haiku: 'toolu_haiku', running: 'toolu_running', multi: 'toolu_multi', failed: 'toolu_failed', agent: 'toolu_agent', delete: 'toolu_delete' }
 
 const raw = (state: ViewerState, columns: number, open: 'newest' | 'all' = 'newest') => {
   // The newest card is open by default: flipping the others opens them.
   const flippedIds = open === 'all' ? state.calls.slice(1).map(c => c.id) : []
-  return renderToString(screen(state, { columns, now: state.now, person: { flippedIds, fullIds: [] } }), { columns })
+  return renderToString(screen({ ...state, flippedIds }, { columns, now: state.now }), { columns })
 }
 const draw = (state: ViewerState, columns: number, open?: 'newest' | 'all') => raw(state, columns, open).replace(ESCAPES, '')
 
@@ -108,20 +110,22 @@ test('shell is coloured by token: keywords, built-ins, strings, variables, comme
 })
 
 // The app in a terminal of 100 by 60 that keeps each frame it is sent.
-const live = (state: ViewerState) => mounted(el(App, { state }))
-const mounted = (node: ReactElement) => {
+const live = (state: ViewerState) => mounted(el(App, { state, act: () => undefined }))
+const mounted = (node: ReactElement, rows = 60) => {
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
   const stdout = Object.assign(new EventEmitter(), {
     columns: 100,
-    rows: 60,
+    rows,
     isTTY: true,
     frames: [] as string[],
-    write(frame: string) {
+    write(frame: string, onWritten?: () => void) {
       this.frames.push(frame)
+      onWritten?.()
       return true
     },
   })
-  const app = render(node, { stdout: stdout as never, debug: true, interactive: true, patchConsole: false })
-  return { stdout, app, last: () => stdout.frames.at(-1)!.replace(ESCAPES, '') }
+  const app = render(node, { stdin: stdin as never, stdout: stdout as never, debug: true, interactive: true, patchConsole: false })
+  return { stdin, stdout, app, last: () => stdout.frames.at(-1)!.replace(ESCAPES, '') }
 }
 
 test('resizing the terminal redraws at the new width', async () => {
@@ -143,7 +147,7 @@ test("elapsed times count from the mod's clock, not this machine's", () => {
 
 test('a live viewer waits for the first state, then draws each one it gets', async () => {
   let draw: (state: ViewerState) => void = () => undefined
-  const { app, last } = mounted(el(Live, { feed: set => (draw = set) }))
+  const { app, last } = mounted(el(Live, { feed: set => (draw = set), act: () => undefined }))
   expect(last()).toContain('Waiting for Claude Code…')
   draw(only(ID.failed))
   await new Promise(done => setTimeout(done, 50))
@@ -152,6 +156,170 @@ test('a live viewer waits for the first state, then draws each one it gets', asy
   await new Promise(done => setTimeout(done, 50))
   expect(last()).toContain('2 commands · all agents · newest first')
   app.unmount()
+})
+
+const KEY = { up: '\x1b[A', down: '\x1b[B', pageUp: '\x1b[5~', pageDown: '\x1b[6~', enter: '\r', escape: '\x1b' }
+const ESCAPE_FLUSH_MS = 60
+
+// The viewer with a keyboard, its mod answering folds and full outputs as hooks/register.tsx does.
+const keyboard = async (first: ViewerState, rows?: number) => {
+  let state = first
+  let draw: (state: ViewerState) => void = () => undefined
+  const actions: ViewerAction[] = []
+  const flip = (ids: string[], id: string) => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
+  const settled = () => new Promise(done => setTimeout(done, ESCAPE_FLUSH_MS))
+  const show = async (next: ViewerState) => {
+    draw((state = next))
+    await settled()
+  }
+  const act = (action: ViewerAction) => {
+    actions.push(action)
+    if (action.kind === 'toggle') draw((state = { ...state, flippedIds: flip(state.flippedIds, action.id) }))
+    if (action.kind === 'full') draw((state = { ...state, fullIds: flip(state.fullIds, action.id) }))
+  }
+  const { stdin, app, last } = mounted(el(Live, { feed: set => (draw = set), act }), rows)
+  await show(first)
+  return {
+    actions,
+    app,
+    last,
+    show,
+    press: async (...keys: string[]) => {
+      for (const key of keys) {
+        stdin.write(key)
+        await settled()
+      }
+    },
+    // The row the focus bar is on.
+    focused: () => last().split('\n').find(l => l.includes('▌')) ?? '',
+  }
+}
+
+describe('the keys', () => {
+  test('the arrows go from row to row, Enter opens and folds the one they are on', async () => {
+    const { press, focused, actions, last, app } = await keyboard(only(ID.haiku, ID.multi, ID.failed))
+    expect(focused()).toContain('Show the files')
+    await press(KEY.down)
+    expect(focused()).toContain('Rebase on main')
+    await press(KEY.enter)
+    expect(cardOf(last(), 'Rebase on main').join('\n')).toContain('c: Copy command')
+    await press(KEY.enter, KEY.up)
+    expect(focused()).toContain('Show the files')
+    expect(actions).toEqual([{ kind: 'toggle', id: ID.multi }, { kind: 'toggle', id: ID.multi }])
+    app.unmount()
+  })
+
+  test('keys read at once each count, as when an arrow is held down', async () => {
+    const { press, focused, app } = await keyboard(STATE)
+    await press(KEY.down.repeat(5))
+    expect(focused()).toContain(STATE.calls[5]!.description)
+    await press(KEY.up.repeat(3))
+    expect(focused()).toContain(STATE.calls[2]!.description)
+    app.unmount()
+  })
+
+  test('c, o and x act on the selected open card, whose buttons show them; c on a folded row too', async () => {
+    const long = { ...STATE.calls.find(c => c.id === ID.haiku)!, stdout: Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') }
+    const { press, actions, last, app } = await keyboard({ ...STATE, calls: [long, ...only(ID.multi).calls] })
+    expect(last()).toContain('o: Full output')
+    expect(last()).not.toMatch(/line 0\b/)
+    await press('o')
+    expect(last()).toMatch(/line 0\b/)
+    expect(last()).toContain('o: Last 15 lines')
+    await press('c', 'x', 'o', 'c', KEY.down, 'x', 'c')
+    expect(actions).toEqual([
+      { kind: 'full', id: ID.haiku },
+      { kind: 'copy', id: ID.haiku },
+      { kind: 'toggle', id: ID.haiku },
+      { kind: 'copy', id: ID.haiku },
+      { kind: 'copy', id: ID.multi },
+    ])
+    app.unmount()
+  })
+
+  test("a opens the subagent of the selected row, which shows the key; on Claude's own it does nothing", async () => {
+    const { press, focused, actions, app } = await keyboard(only(ID.haiku, ID.agent))
+    await press('a', KEY.down)
+    expect(focused()).toContain('a: ⑂ Explore')
+    await press('a')
+    expect(actions).toEqual([{ kind: 'agent', agentId: 'agent_explore' }])
+    app.unmount()
+  })
+
+  test('b asks for the main conversation from a subagent view alone', async () => {
+    const { press, show, actions, app } = await keyboard(only(ID.agent))
+    await press('b')
+    expect(actions).toEqual([])
+    await show({ ...only(ID.agent), view: { agentId: 'agent_explore' } })
+    await press('b')
+    expect(actions).toEqual([{ kind: 'back' }])
+    app.unmount()
+  })
+
+  test('Esc gives the keyboard back, q ends the viewer', async () => {
+    const { press, actions, app } = await keyboard(only(ID.haiku))
+    await press(KEY.escape)
+    expect(actions).toEqual([{ kind: 'leave' }])
+    await press('q')
+    await app.waitUntilExit()
+  })
+
+  test('what an action came to shows in place of the keys, then the keys again', async () => {
+    const { show, last, app } = await keyboard(only(ID.haiku))
+    expect(last()).toContain('q: close')
+    await show({ ...only(ID.haiku), notice: { id: 1, text: 'Command copied' } })
+    expect(last()).toContain('Command copied')
+    expect(last()).not.toContain('q: close')
+    await new Promise(done => setTimeout(done, 2_000))
+    expect(last()).toContain('q: close')
+    app.unmount()
+  })
+})
+
+describe('in a pane too short for the cards', () => {
+  const HEADER = /^\d+ commands? · /
+
+  test('the header and the keys stay put while the arrows scroll through the open card', async () => {
+    const { press, last, focused, app } = await keyboard(only(ID.haiku, ID.multi, ID.failed), 8)
+    const isFramed = () => HEADER.test(last()) && last().split('\n').at(-1)!.includes('q: close')
+    expect(isFramed()).toBe(true)
+    expect(focused()).toContain('Show the files')
+    await press(KEY.down, KEY.down)
+    expect(isFramed()).toBe(true)
+    expect(focused()).toBe('')
+    for (let n = 0; n < 40 && focused() === ''; n++) await press(KEY.down)
+    expect(focused()).toContain('Rebase on main')
+    app.unmount()
+  })
+
+  test('the page keys scroll by a page, the keyboard staying on a card in view', async () => {
+    const { press, last, app } = await keyboard(only(ID.haiku, ID.multi, ID.failed), 8)
+    await press(KEY.pageDown, KEY.pageDown, KEY.pageDown, KEY.pageDown, KEY.pageDown)
+    expect(last()).toContain('Read the missing config')
+    expect(last()).not.toContain('Show the files')
+    expect(last()).toContain('c: Copy command')
+    await press(KEY.pageUp, KEY.pageUp, KEY.pageUp, KEY.pageUp, KEY.pageUp)
+    expect(last()).toContain('Show the files')
+    app.unmount()
+  })
+
+  test('opening the last row scrolls to its card', async () => {
+    const { press, last, app } = await keyboard({ ...only(ID.haiku, ID.multi, ID.failed), flippedIds: [ID.haiku] }, 8)
+    await press(KEY.down, KEY.down, KEY.enter)
+    expect(last().split('\n')[1]).toMatch(/^╭/)
+    expect(last()).toContain('Read the missing config')
+    app.unmount()
+  })
+
+  test('a new command leaves the keyboard on the row it was on, or on the newest when it was there', async () => {
+    const { press, show, focused, app } = await keyboard(only(ID.multi, ID.failed))
+    await show(only(ID.haiku, ID.multi, ID.failed))
+    expect(focused()).toContain('Show the files')
+    await press(KEY.down, KEY.down)
+    await show(STATE)
+    expect(focused()).toContain('Read the missing config')
+    app.unmount()
+  })
 })
 
 describe('the bundle', () => {

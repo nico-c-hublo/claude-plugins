@@ -5,9 +5,11 @@ import { dirname, join } from 'node:path'
 
 import { lineReader } from './lines'
 
-// What the mod reads on the bridge's output, a line each: where it listens, then that the viewer came.
+// What the mod reads on the bridge's output, a line each: where it listens, then that the viewer
+// came, then each action of the person in it, as the viewer wrote it.
 export const READY = 'ready '
 export const CONNECTED = 'connected'
+export const ACTION = 'action '
 
 // A folder of its own, open to this user alone: the states hold the commands' output. A path no other
 // bridge has used, as closing a socket removes whatever file stands at its path by then.
@@ -40,6 +42,11 @@ export const bridge = (path: string, input: NodeJS.ReadableStream, output: NodeJ
 
   const server = createServer(viewer => {
     viewers.add(viewer)
+    viewer.setEncoding('utf8')
+    viewer.on(
+      'data',
+      lineReader(line => output.write(`${ACTION}${line}\n`)),
+    )
     viewer.on('close', () => {
       viewers.delete(viewer)
       if (viewers.size === 0) end()

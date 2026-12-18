@@ -194,12 +194,20 @@ var REACT_ELEMENT_TYPE, REACT_PORTAL_TYPE, REACT_CONSUMER_TYPE, REACT_CONTEXT_TY
   return ReactSharedInternals.H.use(usable);
 }, $useCallback = function(callback, deps) {
   return ReactSharedInternals.H.useCallback(callback, deps);
+}, $useContext = function(Context) {
+  return ReactSharedInternals.H.useContext(Context);
 }, $useEffect = function(create, deps) {
   return ReactSharedInternals.H.useEffect(create, deps);
+}, $useEffectEvent = function(callback) {
+  return ReactSharedInternals.H.useEffectEvent(callback);
 }, $useInsertionEffect = function(create, deps) {
   return ReactSharedInternals.H.useInsertionEffect(create, deps);
+}, $useLayoutEffect = function(create, deps) {
+  return ReactSharedInternals.H.useLayoutEffect(create, deps);
 }, $useMemo = function(create, deps) {
   return ReactSharedInternals.H.useMemo(create, deps);
+}, $useReducer = function(reducer, initialArg, init) {
+  return ReactSharedInternals.H.useReducer(reducer, initialArg, init);
 }, $useRef = function(initialValue) {
   return ReactSharedInternals.H.useRef(initialValue);
 }, $useState = function(initialState) {
@@ -14136,10 +14144,75 @@ init_react_production();
 
 // viewer/node_modules/ink/build/hooks/use-stdin.js
 init_react_production();
+var useStdin = () => $use(StdinContext_default), useStdinContext = () => $use(StdinContext_default), use_stdin_default = useStdin;
+
+// viewer/node_modules/ink/build/hooks/use-input.js
+var useInput = (inputHandler, options = {}) => {
+  let { setRawMode, internal_exitOnCtrlC, internal_eventEmitter } = useStdinContext();
+  $useEffect(() => {
+    if (options.isActive === !1)
+      return;
+    return setRawMode(!0), () => {
+      setRawMode(!1);
+    };
+  }, [options.isActive, setRawMode]);
+  let handleData = $useEffectEvent((data) => {
+    let keypress = parse_keypress_default(data), key = {
+      upArrow: keypress.name === "up",
+      downArrow: keypress.name === "down",
+      leftArrow: keypress.name === "left",
+      rightArrow: keypress.name === "right",
+      pageDown: keypress.name === "pagedown",
+      pageUp: keypress.name === "pageup",
+      home: keypress.name === "home",
+      end: keypress.name === "end",
+      return: keypress.name === "return",
+      escape: keypress.name === "escape",
+      ctrl: keypress.ctrl,
+      shift: keypress.shift,
+      tab: keypress.name === "tab",
+      backspace: keypress.name === "backspace",
+      delete: keypress.name === "delete",
+      meta: keypress.meta,
+      super: keypress.super ?? !1,
+      hyper: keypress.hyper ?? !1,
+      capsLock: keypress.capsLock ?? !1,
+      numLock: keypress.numLock ?? !1,
+      eventType: keypress.eventType
+    }, input;
+    if (keypress.isKittyProtocol)
+      input = keypress.isPrintable ? keypress.text ?? keypress.name : "";
+    else if (keypress.ctrl)
+      input = keypress.name === "space" ? " " : keypress.name ?? "";
+    else
+      input = keypress.sequence;
+    if (!keypress.isKittyProtocol && nonAlphanumericKeys.includes(keypress.name))
+      input = "";
+    if (input.startsWith("\x1B"))
+      input = input.slice(1);
+    if (!keypress.isKittyProtocol && input.length === 1 && /[A-Z]/.test(input))
+      key.shift = !0;
+    if (internal_exitOnCtrlC && keypress.name === "c" && key.ctrl && keypress.eventType !== "release")
+      return;
+    reconciler_default.discreteUpdates(() => {
+      inputHandler(input, key);
+    });
+  });
+  $useEffect(() => {
+    if (options.isActive === !1)
+      return;
+    return internal_eventEmitter.on("input", handleData), () => {
+      internal_eventEmitter.removeListener("input", handleData);
+    };
+  }, [options.isActive, internal_eventEmitter]);
+}, use_input_default = useInput;
 // viewer/node_modules/ink/build/hooks/use-paste.js
 init_react_production();
 // viewer/node_modules/ink/build/hooks/use-app.js
 init_react_production();
+function useApp() {
+  return $use(AppContext_default);
+}
 // viewer/node_modules/ink/build/hooks/use-stdout.js
 init_react_production();
 function useStdout() {
@@ -14172,6 +14245,35 @@ var useWindowSize = () => {
 }, use_window_size_default = useWindowSize;
 // viewer/node_modules/ink/build/hooks/use-box-metrics.js
 init_react_production();
+
+// viewer/node_modules/ink/build/measure-element.js
+var emptyOutput = {
+  x: 0,
+  y: 0,
+  width: 0,
+  height: 0,
+  clientWidth: 0,
+  clientHeight: 0
+}, measureElement = (node) => {
+  let { yogaNode } = node;
+  if (!yogaNode)
+    return emptyOutput;
+  let x = yogaNode.getComputedLeft(), y = yogaNode.getComputedTop(), current = node.parentNode;
+  while (current) {
+    if (current.yogaNode)
+      x += current.yogaNode.getComputedLeft(), y += current.yogaNode.getComputedTop();
+    current = current.parentNode;
+  }
+  let width = yogaNode.getComputedWidth(), height = yogaNode.getComputedHeight(), borderLeft = yogaNode.getComputedBorder(src_default.EDGE_LEFT), borderTop = yogaNode.getComputedBorder(src_default.EDGE_TOP), clientWidth = width - borderLeft - yogaNode.getComputedBorder(src_default.EDGE_RIGHT), clientHeight = height - borderTop - yogaNode.getComputedBorder(src_default.EDGE_BOTTOM);
+  return {
+    x,
+    y,
+    width,
+    height,
+    clientWidth,
+    clientHeight
+  };
+}, measure_element_default = measureElement;
 // viewer/src/globals.ts
 init_react_production();
 Object.assign(globalThis, {
@@ -14186,6 +14288,183 @@ init_react_production();
 // viewer/src/app.ts
 init_react_production();
 
+// viewer/src/elements.ts
+init_react_production();
+
+// viewer/src/highlight.ts
+var KEYWORDS = /* @__PURE__ */ new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "fi",
+  "for",
+  "while",
+  "until",
+  "do",
+  "done",
+  "case",
+  "esac",
+  "in",
+  "function",
+  "select",
+  "time"
+]), BUILT_INS = /* @__PURE__ */ new Set([
+  "cd",
+  "echo",
+  "printf",
+  "export",
+  "unset",
+  "set",
+  "source",
+  "eval",
+  "exec",
+  "exit",
+  "return",
+  "read",
+  "local",
+  "declare",
+  "test",
+  "true",
+  "false",
+  "shift",
+  "trap",
+  "wait",
+  "pwd",
+  "alias",
+  "type",
+  "command",
+  "builtin",
+  "let",
+  "readonly"
+]);
+var TOKEN = /(#.*$)|('[^']*'?|"(?:\\.|[^"\\])*"?)|(\$\{[^}]*\}?|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9#?@*$!-])|(&&|\|\||[|;&<>()]+)|([^\s'"|;&<>()$#]+(?:#[^\s'"|;&<>()$]*)*)|(\s+|.)/gm, ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/, highlight = (source) => {
+  let tokens = [], atCommand = !0;
+  for (let m of source.matchAll(TOKEN)) {
+    let [text, comment, quoted, variable, operator, word] = m, isComment = comment !== void 0 && (m.index === 0 || /\s/.test(source[m.index - 1])), isKeyword = word !== void 0 && atCommand && KEYWORDS.has(word);
+    if (isComment)
+      tokens.push({ text, dim: !0 });
+    else if (quoted !== void 0)
+      tokens.push({ text, color: "green" });
+    else if (variable !== void 0)
+      tokens.push({ text, color: "cyan" });
+    else if (isKeyword)
+      tokens.push({ text, color: "magenta" });
+    else if (word !== void 0 && atCommand && BUILT_INS.has(word))
+      tokens.push({ text, color: "blue" });
+    else
+      tokens.push({ text });
+    if (operator !== void 0 || text.includes(`
+`))
+      atCommand = !0;
+    else if (text.trim() !== "")
+      atCommand = isKeyword || atCommand && ASSIGNMENT.test(text);
+  }
+  return tokens;
+};
+
+// viewer/src/scroll.ts
+init_react_production();
+var bottomOf = ({ top, height }) => top + height, reveal = (offset, span, viewHeight) => {
+  if (span.height >= viewHeight || span.top < offset)
+    return span.top;
+  return Math.max(offset, bottomOf(span) - viewHeight);
+}, clamp2 = (offset, spans, viewHeight) => {
+  let last = spans.at(-1);
+  return Math.max(0, Math.min(offset, last === void 0 ? 0 : bottomOf(last) - viewHeight));
+}, stepDown = ({ index, offset }, spans, viewHeight) => {
+  let span = spans[index];
+  if (span === void 0)
+    return { index, offset };
+  if (bottomOf(span) > offset + viewHeight)
+    return { index, offset: offset + 1 };
+  let next = spans[index + 1];
+  return next === void 0 ? { index, offset } : { index: index + 1, offset: reveal(offset, next, viewHeight) };
+}, stepUp = ({ index, offset }, spans, viewHeight) => {
+  let span = spans[index];
+  if (span === void 0)
+    return { index, offset };
+  if (span.top < offset)
+    return { index, offset: offset - 1 };
+  let previous = spans[index - 1];
+  if (previous === void 0)
+    return { index, offset };
+  let isTall = previous.height >= viewHeight;
+  return { index: index - 1, offset: isTall ? bottomOf(previous) - viewHeight : reveal(offset, previous, viewHeight) };
+}, page = ({ index, offset }, spans, viewHeight, direction) => {
+  let moved = clamp2(offset + direction * Math.max(1, viewHeight - 1), spans, viewHeight), isInView = (span) => span.top < moved + viewHeight && bottomOf(span) > moved, selected = spans[index];
+  if (selected !== void 0 && isInView(selected))
+    return { index, offset: moved };
+  let withHeader = spans.findIndex((span) => span.top >= moved && isInView(span));
+  return { index: withHeader >= 0 ? withHeader : Math.max(0, spans.findIndex(isInView)), offset: moved };
+}, ScrollerContext = $createContext(null);
+
+// viewer/src/elements.ts
+var THEME = {
+  text: "#ffffff",
+  inactive: "#999999",
+  subtle: "#505050",
+  suggestion: "#b1b9f9",
+  success: "#4eba65",
+  error: "#ff6b80",
+  warning: "#ffc107",
+  claude: "#d77757",
+  permission: "#b1b9f9"
+}, ACCENT = THEME.claude, paint = (color) => typeof color === "string" ? THEME[color] ?? color : void 0, basisOf = ({ flexGrow, flexShrink, flexBasis, width }) => Number(flexGrow) > 0 && Number(flexShrink) > 0 && flexBasis === void 0 && width === void 0 ? { flexBasis: 0 } : {}, ScrollBox = ({ children, ...rest }) => {
+  let scroller = $useContext(ScrollerContext);
+  if (scroller === null)
+    return $createElement(Box_default, { ...rest, overflow: "hidden" }, children);
+  let { offset, viewport, items } = scroller;
+  return $createElement(Box_default, { ...rest, ref: viewport, overflow: "hidden", flexGrow: 1, flexShrink: 1, flexBasis: 0, contentOffsetY: offset }, ...$Children.toArray(children).map((child, i) => $createElement(Box_default, {
+    key: i,
+    flexDirection: "column",
+    flexShrink: 0,
+    ref: (node) => {
+      items.current[i] = node;
+    }
+  }, child)));
+}, Box2 = ({ hover, overflowX, overflowY, mono, blur, anchor, borderColor, backgroundColor, children, ...rest }) => $createElement(overflowY === "scroll" ? ScrollBox : Box_default, {
+  ...rest,
+  ...basisOf(rest),
+  ...overflowX !== void 0 || overflowY !== void 0 ? { overflow: "hidden" } : {},
+  borderColor: paint(borderColor),
+  backgroundColor: paint(backgroundColor)
+}, children), WRAPS = {
+  wrap: "wrap",
+  truncate: "truncate",
+  "truncate-start": "truncate-start",
+  "truncate-middle": "truncate-middle",
+  "truncate-end": "truncate-end",
+  end: "truncate-end",
+  middle: "truncate-middle",
+  clip: "truncate-end"
+}, Text2 = ({ hover, size, weight, mono, tabular, dir, maxLines, color, backgroundColor, wrap, children, ...rest }) => $createElement(Text, {
+  ...rest,
+  color: paint(color),
+  backgroundColor: paint(backgroundColor),
+  ...typeof wrap === "string" ? { wrap: WRAPS[wrap] ?? "truncate-end" } : {}
+}, children), Code = ({ source, wrap }) => $createElement(Text, { wrap: wrap === "truncate-end" ? "truncate-end" : "wrap" }, ...highlight(String(source)).map((t) => t.color === void 0 && !t.dim ? t.text : $createElement(Text, { color: t.color, dimColor: t.dim }, t.text))), hyperlink = (href, text) => `\x1B]8;;${href}\x07${text}\x1B]8;;\x07`, Link = ({ href, label, children }) => {
+  let text = typeof children === "string" ? children : typeof label === "string" ? label : String(href);
+  return $createElement(Text, null, hyperlink(String(href), text));
+}, FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], Progress = ({ label, color }) => {
+  let [frame, setFrame] = $useState(0);
+  return $useEffect(() => {
+    let timer = setInterval(() => setFrame((f) => (f + 1) % FRAMES.length), 80);
+    return () => clearInterval(timer);
+  }, []), $createElement(Text, null, $createElement(Text, { color: paint(color) }, FRAMES[frame]), ` ${String(label)}`);
+}, KeysContext = $createContext(!1), FOCUS_BAR = { left: "▌", topLeft: "", top: "", topRight: "", right: "", bottomRight: "", bottom: "", bottomLeft: "" }, FOCUSED = { borderStyle: FOCUS_BAR, borderTop: !1, borderRight: !1, borderBottom: !1, borderLeftColor: ACCENT }, Button = ({ label, hotkey, plain, dimColor, variant, autoFocus, onPress, children }) => {
+  let hasKeys = $useContext(KeysContext);
+  if (use_input_default((input, key) => {
+    if (key.eventType !== "release" && !key.ctrl && !key.meta && input.toLowerCase() === hotkey)
+      onPress();
+  }, { isActive: hasKeys && hotkey !== void 0 }), $Children.count(children) > 0)
+    return $createElement(Box_default, { flexDirection: hotkey ? "row" : "column", ...autoFocus ? FOCUSED : { paddingLeft: 1 } }, ...hotkey ? [$createElement(Text, null, $createElement(Text, { color: ACCENT }, String(hotkey)), ": ")] : [], children);
+  let text = $createElement(Text, { dimColor: dimColor === !0, bold: variant === "primary" }, String(label ?? ""));
+  if (plain)
+    return $createElement(Text, null, ...hotkey ? [$createElement(Text, { color: ACCENT }, String(hotkey)), ": "] : [], text);
+  return $createElement(Text, null, "[", text, "]");
+}, elements = { Box: Box2, Text: Text2, Button, Code, Link, Progress };
+
 // hooks/format.ts
 var elapsed = (ms) => {
   let s = ms / 1000;
@@ -14197,7 +14476,7 @@ var elapsed = (ms) => {
 };
 
 // hooks/paths.ts
-var TOKEN = /[^\s'"`()<>[\]{},;|]+/g, TRAILING = /(?::\d+(?::\d+)?)?[.:]*$/, EXTENSION = /\.[A-Za-z0-9]{1,10}$/, pathOf = (token) => {
+var TOKEN2 = /[^\s'"`()<>[\]{},;|]+/g, TRAILING = /(?::\d+(?::\d+)?)?[.:]*$/, EXTENSION = /\.[A-Za-z0-9]{1,10}$/, pathOf = (token) => {
   if (token.includes("://") || token.startsWith("-") || token.includes("=") || token.startsWith("~"))
     return null;
   let path = token.replace(TRAILING, "");
@@ -14218,7 +14497,7 @@ var TOKEN = /[^\s'"`()<>[\]{},;|]+/g, TRAILING = /(?::\d+(?::\d+)?)?[.:]*$/, EXT
   return `/${out.join("/")}`;
 }, resolve = (path, from) => normalize(path.startsWith("/") ? path : `${from}/${path}`), fileHref = (path, cwd) => `file://${encodeURI(resolve(path, cwd))}`, linkPaths = (text, cwd) => {
   let pieces = [], at = 0;
-  for (let match of text.matchAll(TOKEN)) {
+  for (let match of text.matchAll(TOKEN2)) {
     let path = pathOf(match[0]);
     if (path === null)
       continue;
@@ -14909,7 +15188,7 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
       tokens.push({ kind: "word", word });
   }
   return tokens;
-}, JOINER = { "&&": "and", "||": "or", ";": "then", "\n": "then", "|": "pipe", "|&": "pipe", "&": "background" }, KEYWORDS = {
+}, JOINER = { "&&": "and", "||": "or", ";": "then", "\n": "then", "|": "pipe", "|&": "pipe", "&": "background" }, KEYWORDS2 = {
   if: "if this succeeds:",
   then: "then",
   elif: "else, if this succeeds:",
@@ -14947,9 +15226,9 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
     let t = tokens[i];
     if (t.kind === "word") {
       let v = t.word.value;
-      if (simple.words.length === 0 && v in KEYWORDS) {
-        if (KEYWORDS[v])
-          pendingNotes.push(KEYWORDS[v]);
+      if (simple.words.length === 0 && v in KEYWORDS2) {
+        if (KEYWORDS2[v])
+          pendingNotes.push(KEYWORDS2[v]);
         i++;
         continue;
       }
@@ -15401,8 +15680,8 @@ var breakdownOf = (command) => {
   return Object.keys(ai).map(Number).sort((a, b) => a - b).map((i) => /* @__PURE__ */ h(Text, null, /* @__PURE__ */ h(Text, {
     color: "suggestion"
   }, code[i]?.trim() ?? ""), ` — ${ai[i]}`));
-}, header = (call, { els, facts, actions }) => {
-  let { Box, Text, Button } = els, { toggle, openAgent } = actions, time = timeOf(call, facts.now), parts = titleParts(call, facts.cwd), title = joinTitle(parts), agentType = call.agentId ? (facts.labels[call.agentId] ?? "subagent").split(": ")[0] : null, flag = facts.analysis(call.id, call.command).danger, exit = exitOf(call), status = [
+}, AGENT_KEY = "a", agentTypeOf = (labels, agentId) => (labels[agentId] ?? "subagent").split(": ")[0], openAgentLabel = (agentType) => `Open ${agentType}'s conversation`, header = (call, { els, facts, person, actions }) => {
+  let { Box, Text, Button } = els, { toggle, openAgent } = actions, time = timeOf(call, facts.now), parts = titleParts(call, facts.cwd), title = joinTitle(parts), agentType = call.agentId ? agentTypeOf(facts.labels, call.agentId) : null, flag = facts.analysis(call.id, call.command).danger, exit = exitOf(call), isSelected = person.isSelected?.(call) === !0, focus = isSelected ? { autoFocus: !0 } : {}, status = [
     /* @__PURE__ */ h(Text, {
       color: TONE[call.status],
       bold: !0
@@ -15453,6 +15732,7 @@ var breakdownOf = (command) => {
       key: `head-${call.id}`,
       plain: !0,
       label: `${ICON[call.status]} ${time}`,
+      ...focus,
       onPress: () => toggle(call)
     }, /* @__PURE__ */ h(Box, {
       flexDirection: "row",
@@ -15462,7 +15742,8 @@ var breakdownOf = (command) => {
     }, /* @__PURE__ */ h(Button, {
       key: `agent-${call.id}`,
       plain: !0,
-      label: `Open ${agentType}'s conversation`,
+      label: openAgentLabel(agentType),
+      ...isSelected ? { hotkey: AGENT_KEY } : {},
       onPress: () => openAgent(agentId)
     }, tag)), /* @__PURE__ */ h(Box, {
       flexDirection: "column",
@@ -15482,6 +15763,7 @@ var breakdownOf = (command) => {
     key: `head-${call.id}`,
     plain: !0,
     label,
+    ...focus,
     onPress: () => toggle(call)
   }, /* @__PURE__ */ h(Box, {
     flexDirection: "row",
@@ -15592,7 +15874,7 @@ var breakdownOf = (command) => {
     onPress: () => actions.toggle(call)
   })));
 }, EMPTY_HINT = "/shell-lens full: the whole window · /shell-lens settings: its options", isOpenIn = (calls, flippedIds) => (call) => call.id === calls[0]?.id !== flippedIds.includes(call.id), pane = (ctx) => {
-  let { els, layout, facts, person, actions, calls } = ctx, { Box, Text, Button } = els, { viewAgent, labels } = facts, running = calls.filter((c) => c.status === "running").length, keyed = calls.find(person.isOpen)?.id, cardCtx = { ...ctx, person: { ...person, keys: (call, hotkey) => call.id === keyed ? { plain: !0, hotkey } : {} } }, who = viewAgent ? labels[viewAgent] ?? "this agent" : "all agents", summary = /* @__PURE__ */ h(Text, {
+  let { els, layout, facts, person, actions, calls } = ctx, { Box, Text, Button } = els, { viewAgent, labels } = facts, running = calls.filter((c) => c.status === "running").length, { selectedId } = person, keyed = selectedId ?? calls.find(person.isOpen)?.id, cardCtx = { ...ctx, person: { ...person, keys: (call, hotkey) => call.id === keyed ? { plain: !0, hotkey } : {}, isSelected: (call) => call.id === selectedId } }, who = viewAgent ? labels[viewAgent] ?? "this agent" : "all agents", summary = /* @__PURE__ */ h(Text, {
     dimColor: !0,
     wrap: "truncate-end"
   }, calls.length === 0 ? viewAgent ? `No shell commands from ${who} yet.` : "No shell commands yet. They show here as Claude and its subagents run them." : `${calls.length} command${calls.length === 1 ? "" : "s"} · ${who}${running > 0 ? ` · ${running} running` : ""} · newest first`);
@@ -15621,162 +15903,103 @@ var breakdownOf = (command) => {
   }, calls.map((call) => card(call, cardCtx))));
 };
 
-// viewer/src/elements.ts
-init_react_production();
-
-// viewer/src/highlight.ts
-var KEYWORDS2 = /* @__PURE__ */ new Set([
-  "if",
-  "then",
-  "else",
-  "elif",
-  "fi",
-  "for",
-  "while",
-  "until",
-  "do",
-  "done",
-  "case",
-  "esac",
-  "in",
-  "function",
-  "select",
-  "time"
-]), BUILT_INS = /* @__PURE__ */ new Set([
-  "cd",
-  "echo",
-  "printf",
-  "export",
-  "unset",
-  "set",
-  "source",
-  "eval",
-  "exec",
-  "exit",
-  "return",
-  "read",
-  "local",
-  "declare",
-  "test",
-  "true",
-  "false",
-  "shift",
-  "trap",
-  "wait",
-  "pwd",
-  "alias",
-  "type",
-  "command",
-  "builtin",
-  "let",
-  "readonly"
-]);
-var TOKEN2 = /(#.*$)|('[^']*'?|"(?:\\.|[^"\\])*"?)|(\$\{[^}]*\}?|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9#?@*$!-])|(&&|\|\||[|;&<>()]+)|([^\s'"|;&<>()$#]+(?:#[^\s'"|;&<>()$]*)*)|(\s+|.)/gm, ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/, highlight = (source) => {
-  let tokens = [], atCommand = !0;
-  for (let m of source.matchAll(TOKEN2)) {
-    let [text, comment, quoted, variable, operator, word] = m, isComment = comment !== void 0 && (m.index === 0 || /\s/.test(source[m.index - 1])), isKeyword = word !== void 0 && atCommand && KEYWORDS2.has(word);
-    if (isComment)
-      tokens.push({ text, dim: !0 });
-    else if (quoted !== void 0)
-      tokens.push({ text, color: "green" });
-    else if (variable !== void 0)
-      tokens.push({ text, color: "cyan" });
-    else if (isKeyword)
-      tokens.push({ text, color: "magenta" });
-    else if (word !== void 0 && atCommand && BUILT_INS.has(word))
-      tokens.push({ text, color: "blue" });
-    else
-      tokens.push({ text });
-    if (operator !== void 0 || text.includes(`
-`))
-      atCommand = !0;
-    else if (text.trim() !== "")
-      atCommand = isKeyword || atCommand && ASSIGNMENT.test(text);
-  }
-  return tokens;
-};
-
-// viewer/src/elements.ts
-var THEME = {
-  text: "#ffffff",
-  inactive: "#999999",
-  subtle: "#505050",
-  suggestion: "#b1b9f9",
-  success: "#4eba65",
-  error: "#ff6b80",
-  warning: "#ffc107",
-  claude: "#d77757",
-  permission: "#b1b9f9"
-}, ACCENT = THEME.claude, paint = (color) => typeof color === "string" ? THEME[color] ?? color : void 0, basisOf = ({ flexGrow, flexShrink, flexBasis, width }) => Number(flexGrow) > 0 && Number(flexShrink) > 0 && flexBasis === void 0 && width === void 0 ? { flexBasis: 0 } : {}, Box2 = ({ hover, overflowX, overflowY, mono, blur, anchor, borderColor, backgroundColor, children, ...rest }) => $createElement(Box_default, {
-  ...rest,
-  ...basisOf(rest),
-  ...overflowX !== void 0 || overflowY !== void 0 ? { overflow: "hidden" } : {},
-  borderColor: paint(borderColor),
-  backgroundColor: paint(backgroundColor)
-}, children), WRAPS = {
-  wrap: "wrap",
-  truncate: "truncate",
-  "truncate-start": "truncate-start",
-  "truncate-middle": "truncate-middle",
-  "truncate-end": "truncate-end",
-  end: "truncate-end",
-  middle: "truncate-middle",
-  clip: "truncate-end"
-}, Text2 = ({ hover, size, weight, mono, tabular, dir, maxLines, color, backgroundColor, wrap, children, ...rest }) => $createElement(Text, {
-  ...rest,
-  color: paint(color),
-  backgroundColor: paint(backgroundColor),
-  ...typeof wrap === "string" ? { wrap: WRAPS[wrap] ?? "truncate-end" } : {}
-}, children), Code = ({ source, wrap }) => $createElement(Text, { wrap: wrap === "truncate-end" ? "truncate-end" : "wrap" }, ...highlight(String(source)).map((t) => t.color === void 0 && !t.dim ? t.text : $createElement(Text, { color: t.color, dimColor: t.dim }, t.text))), hyperlink = (href, text) => `\x1B]8;;${href}\x07${text}\x1B]8;;\x07`, Link = ({ href, label, children }) => {
-  let text = typeof children === "string" ? children : typeof label === "string" ? label : String(href);
-  return $createElement(Text, null, hyperlink(String(href), text));
-}, FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], Progress = ({ label, color }) => {
-  let [frame, setFrame] = $useState(0);
-  return $useEffect(() => {
-    let timer = setInterval(() => setFrame((f) => (f + 1) % FRAMES.length), 80);
-    return () => clearInterval(timer);
-  }, []), $createElement(Text, null, $createElement(Text, { color: paint(color) }, FRAMES[frame]), ` ${String(label)}`);
-}, Button = ({ label, hotkey, plain, dimColor, variant, children }) => {
-  if ($Children.count(children) > 0)
-    return $createElement(Box_default, { flexDirection: "column", paddingLeft: 1 }, children);
-  let text = $createElement(Text, { dimColor: dimColor === !0, bold: variant === "primary" }, String(label ?? ""));
-  if (plain)
-    return $createElement(Text, null, ...hotkey ? [$createElement(Text, { color: ACCENT }, String(hotkey)), ": "] : [], text);
-  return $createElement(Text, null, "[", text, "]");
-}, elements = { Box: Box2, Text: Text2, Button, Code, Link, Progress };
-
 // viewer/src/view.ts
 var withDefaults = (state) => {
   if (!Array.isArray(state.calls))
     throw Error("no calls list");
-  return { cwd: "/", agents: {}, view: {}, outputLines: 15, now: Date.now(), ...state, calls: state.calls };
-}, analysis = breakdowns(80), none = () => {
+  return { cwd: "/", agents: {}, view: {}, outputLines: 15, now: Date.now(), flippedIds: [], fullIds: [], notice: null, ...state, calls: state.calls };
+}, analysis = breakdowns(80), ignore = () => {
   return;
-}, screen = (state, { columns, now, person }) => pane({
+}, isOpenInState = ({ calls, flippedIds }) => isOpenIn(calls, flippedIds), screen = (state, { columns, now, selectedId, act = ignore }) => pane({
   els: elements,
   layout: { width: columns, isFullWindow: !1, outputLines: state.outputLines },
   facts: { analysis, cwd: state.cwd, now, labels: state.agents, viewAgent: state.view.agentId, askingIds: [] },
-  person: { isOpen: isOpenIn(state.calls, person.flippedIds), fullIds: person.fullIds },
-  actions: { toggle: none, toggleFull: none, copy: none, openAgent: none, back: none },
+  person: { isOpen: isOpenInState(state), fullIds: state.fullIds, ...selectedId === void 0 ? {} : { selectedId } },
+  actions: {
+    toggle: ({ id }) => act({ kind: "toggle", id }),
+    toggleFull: (id) => act({ kind: "full", id }),
+    copy: ({ id }) => act({ kind: "copy", id }),
+    openAgent: (agentId) => act({ kind: "agent", agentId }),
+    back: () => act({ kind: "back" })
+  },
   calls: state.calls,
   hint: EMPTY_HINT
 });
 
 // viewer/src/app.ts
-var person = { flippedIds: [], fullIds: [] }, App2 = ({ state }) => {
-  let { columns, rows } = use_window_size_default(), receivedAt = $useMemo(() => Date.now(), [state]), [, setTick] = $useState(0), isRunning = state.calls.some((c) => c.status === "running");
+var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to Claude Code · q: close", NOTICE_MS = 2000, measure = (viewport, items) => {
+  let spans = [], top = 0;
+  for (let item of items) {
+    let height = item === null ? 0 : measure_element_default(item).height;
+    spans.push({ top, height }), top += height;
+  }
+  return { spans, viewHeight: viewport === null ? 0 : measure_element_default(viewport).height };
+}, useNotice = (notice) => {
+  let [goneId, setGoneId] = $useState(null), id = notice?.id ?? null;
+  return $useEffect(() => {
+    if (id === null)
+      return;
+    let timer = setTimeout(() => setGoneId(id), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [id]), notice === null || id === goneId ? null : notice.text;
+}, App2 = ({ state, act }) => {
+  let { columns, rows } = use_window_size_default(), { exit } = useApp(), { isRawModeSupported: hasKeyboard } = use_stdin_default(), receivedAt = $useMemo(() => Date.now(), [state]), [, setTick] = $useState(0), isRunning = state.calls.some((c) => c.status === "running");
   $useEffect(() => {
     if (!isRunning)
       return;
     let timer = setInterval(() => setTick((n) => n + 1), 1000);
     return () => clearInterval(timer);
   }, [isRunning]);
-  let now = state.now + Date.now() - receivedAt;
-  return $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, screen(state, { columns, now, person }));
-}, Live = ({ feed }) => {
+  let now = state.now + Date.now() - receivedAt, keyboard = $useRef({ pinnedId: null, offset: 0 }), [, redraw] = $useReducer((n) => n + 1, 0), viewport = $useRef(null), items = $useRef([]), { calls } = state, isOpen = isOpenInState(state), placeNow = () => ({
+    index: Math.max(0, calls.findIndex((c) => c.id === keyboard.current.pinnedId)),
+    offset: keyboard.current.offset
+  }), goTo = ({ index, offset }) => {
+    keyboard.current = { pinnedId: index === 0 && offset === 0 ? null : calls[index]?.id ?? null, offset }, redraw();
+  }, measured = () => measure(viewport.current, items.current.slice(0, calls.length)), last = $useRef(null);
+  $useLayoutEffect(() => {
+    let { spans, viewHeight } = measured(), { index, offset } = placeNow(), { pinnedId } = keyboard.current, selected = calls[index], span = spans[index], before = last.current;
+    if (last.current = selected === void 0 || span === void 0 ? null : { id: selected.id, top: span.top, isOpen: isOpen(selected) }, pinnedId !== null && selected?.id !== pinnedId)
+      return goTo({ index: 0, offset: 0 });
+    if (selected === void 0 || span === void 0)
+      return;
+    let next = offset;
+    if (before?.id === selected.id) {
+      if (pinnedId !== null)
+        next += span.top - before.top;
+      if (before.isOpen !== isOpen(selected))
+        next = reveal(next, span, viewHeight);
+    }
+    if (next = clamp2(next, spans, viewHeight), next !== offset)
+      goTo({ index, offset: next });
+  }), use_input_default((input, key) => {
+    if (key.eventType === "release")
+      return;
+    let { spans, viewHeight } = measured(), place = placeNow(), selected = calls[place.index], letter = key.ctrl || key.meta ? "" : input.toLowerCase();
+    if (key.escape)
+      act({ kind: "leave" });
+    else if (key.upArrow)
+      goTo(stepUp(place, spans, viewHeight));
+    else if (key.downArrow)
+      goTo(stepDown(place, spans, viewHeight));
+    else if (key.pageUp)
+      goTo(page(place, spans, viewHeight, -1));
+    else if (key.pageDown)
+      goTo(page(place, spans, viewHeight, 1));
+    else if (letter === "q")
+      exit();
+    else if (selected === void 0)
+      return;
+    else if (key.return)
+      act({ kind: "toggle", id: selected.id });
+    else if (letter === "c" && !isOpen(selected))
+      act({ kind: "copy", id: selected.id });
+  }, { isActive: hasKeyboard });
+  let { index, offset } = placeNow(), notice = useNotice(state.notice);
+  return $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, $createElement(Box_default, { flexGrow: 1, flexShrink: 1, flexBasis: 0, overflow: "hidden" }, $createElement(KeysContext.Provider, { value: hasKeyboard }, $createElement(ScrollerContext.Provider, { value: { offset, viewport, items } }, screen(state, { columns, now, selectedId: calls[index]?.id, act })))), $createElement(Box_default, { flexShrink: 0, height: 1 }, $createElement(Text, { dimColor: notice === null, wrap: "truncate-end" }, notice ?? KEY_HINT)));
+}, Live = ({ feed, act }) => {
   let [state, setState] = $useState(null);
-  return $useEffect(() => feed(setState), [feed]), state === null ? $createElement(Text, { dimColor: !0 }, "Waiting for Claude Code…") : $createElement(App2, { state });
-}, drawOnce = (state, columns) => screen(state, { columns, now: state.now, person });
+  return $useEffect(() => feed(setState), [feed]), state === null ? $createElement(Text, { dimColor: !0 }, "Waiting for Claude Code…") : $createElement(App2, { state, act });
+}, drawOnce = (state, columns) => screen(state, { columns, now: state.now });
 
 // viewer/src/bridge.ts
 import { mkdtempSync, rmSync } from "node:fs";
@@ -15800,7 +16023,7 @@ var lineReader = (onLine) => {
 };
 
 // viewer/src/bridge.ts
-var READY = "ready ", CONNECTED = "connected", privateSocketPath = () => join2(mkdtempSync(join2(tmpdir(), "shell-lens-")), "bridge.sock"), bridge = (path, input, output) => {
+var READY = "ready ", CONNECTED = "connected", ACTION = "action ", privateSocketPath = () => join2(mkdtempSync(join2(tmpdir(), "shell-lens-")), "bridge.sock"), bridge = (path, input, output) => {
   let viewers = /* @__PURE__ */ new Set, latest = null, isEnded = !1, ended = () => {
     return;
   }, failed = () => {
@@ -15817,7 +16040,8 @@ var READY = "ready ", CONNECTED = "connected", privateSocketPath = () => join2(m
       removeFolder(), ended();
     });
   }, server = createServer((viewer) => {
-    if (viewers.add(viewer), viewer.on("close", () => {
+    if (viewers.add(viewer), viewer.setEncoding("utf8"), viewer.on("data", lineReader((line) => output.write(`${ACTION}${line}
+`))), viewer.on("close", () => {
       if (viewers.delete(viewer), viewers.size === 0)
         end();
     }), viewer.on("error", () => viewer.destroy()), latest !== null)
@@ -15839,10 +16063,10 @@ var READY = "ready ", CONNECTED = "connected", privateSocketPath = () => join2(m
 // viewer/src/follow.ts
 import { connect } from "node:net";
 var RETRY_MS = 50, WAIT_MS = 5000, follow = (path, onState, onEnd, waitMs = WAIT_MS) => {
-  let startedAt = Date.now(), attempt = () => {
+  let startedAt = Date.now(), connected = null, attempt = () => {
     let isConnected = !1, socket = connect(path);
     socket.setEncoding("utf8"), socket.on("connect", () => {
-      isConnected = !0;
+      isConnected = !0, connected = socket;
     }), socket.on("data", lineReader((line) => {
       let state = parse(line);
       if (state !== null)
@@ -15856,7 +16080,8 @@ var RETRY_MS = 50, WAIT_MS = 5000, follow = (path, onState, onEnd, waitMs = WAIT
         onEnd();
     });
   };
-  attempt();
+  return attempt(), (action) => void connected?.write(`${JSON.stringify(action)}
+`);
 }, parse = (line) => {
   try {
     return withDefaults(JSON.parse(line));
@@ -15896,9 +16121,12 @@ ${USAGE}
 `), () => process.exit(0));
     return;
   }
-  let close = () => {
-    app.unmount(), app.waitUntilExit().finally(() => process.exit(0));
-  }, app = render_default($createElement(Live, { feed: (draw) => follow(path, draw, close) }), { alternateScreen: !0 });
+  let send = () => {
+    return;
+  }, app = render_default($createElement(Live, { feed: (draw) => {
+    send = follow(path, draw, () => app.unmount());
+  }, act: (action) => send(action) }), { alternateScreen: !0 });
+  app.waitUntilExit().finally(() => process.exit(0));
 }, main = (args) => {
   let [first] = args;
   if (first === void 0 || first === "--help")
@@ -15919,7 +16147,9 @@ ${USAGE}
     return process.stdout.write(`${render_to_string_default(drawOnce(state, columns), { columns })}
 `), 0;
   }
-  return render_default($createElement(App2, { state }), { alternateScreen: !0 }), null;
+  return render_default($createElement(App2, { state, act: () => {
+    return;
+  } }), { alternateScreen: !0 }), null;
 }, code = main(process.argv.slice(2));
 if (code !== null)
   process.exitCode = code;

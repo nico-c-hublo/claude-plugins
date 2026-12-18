@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 
-import { bridge, CONNECTED, privateSocketPath, READY } from '../src/bridge'
+import { ACTION, bridge, CONNECTED, privateSocketPath, READY } from '../src/bridge'
 import { follow } from '../src/follow'
-import type { ViewerState } from '../src/view'
+import { withDefaults, type ViewerState } from '../src/view'
 import fixture from './fixture.json'
 
-const STATE = fixture as ViewerState
+const STATE = withDefaults(fixture as Partial<ViewerState>)
 const ESCAPES = /\x1b\[[0-9;]*m|\x1b\]8;;[^\x07]*\x07/g
 
 const socketPath = () => join(mkdtempSync(join(tmpdir(), 'shell-lens-')), 'bridge.sock')
@@ -73,6 +73,24 @@ describe('the bridge', () => {
     await until(() => said === `${READY}${path}\n`)
     viewer(path)
     await until(() => said === `${READY}${path}\n${CONNECTED}\n`)
+    end()
+    await closed
+  })
+
+  test("says each of the viewer's actions on its output, a line each", async () => {
+    const path = socketPath()
+    const input = new PassThrough()
+    const output = new PassThrough()
+    let said = ''
+    output.setEncoding('utf8').on('data', (piece: string) => (said += piece))
+    const { end, closed } = bridge(path, input, output)
+    input.write(lineOf(STATE))
+    let isReached = false
+    const send = follow(path, () => (isReached = true), () => undefined)
+    await until(() => isReached)
+    send({ kind: 'toggle', id: 'toolu_haiku' })
+    send({ kind: 'leave' })
+    await until(() => said.endsWith(`${CONNECTED}\n${ACTION}{"kind":"toggle","id":"toolu_haiku"}\n${ACTION}{"kind":"leave"}\n`))
     end()
     await closed
   })

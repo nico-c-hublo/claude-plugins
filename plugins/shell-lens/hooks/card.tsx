@@ -57,6 +57,8 @@ export type CardContext = {
     isOpen: (call: BashCall) => boolean
     fullIds: string[]
     keys: (call: BashCall, hotkey: string) => { plain?: true; hotkey?: string }
+    // Where the keyboard is on one row at a time, as in the viewer.
+    isSelected?: (call: BashCall) => boolean
   }
   actions: {
     toggle: (call: BashCall) => unknown
@@ -240,7 +242,13 @@ const haikuLinesApart = (Text: CardElements['Text'], command: string, ai: Record
     ))
 }
 
-const header = (call: BashCall, { els, facts, actions }: CardContext) => {
+const AGENT_KEY = 'a'
+
+export const agentTypeOf = (labels: Record<string, string>, agentId: string) => (labels[agentId] ?? 'subagent').split(': ')[0]!
+
+export const openAgentLabel = (agentType: string) => `Open ${agentType}'s conversation`
+
+const header = (call: BashCall, { els, facts, person, actions }: CardContext) => {
   const { Box, Text, Button } = els
   const { toggle, openAgent } = actions
   const time = timeOf(call, facts.now)
@@ -248,9 +256,11 @@ const header = (call: BashCall, { els, facts, actions }: CardContext) => {
   const title = joinTitle(parts)
   // Only a subagent's command is tagged: Claude's own are the default. The type alone here,
   // its task in the open card.
-  const agentType = call.agentId ? (facts.labels[call.agentId] ?? 'subagent').split(': ')[0]! : null
+  const agentType = call.agentId ? agentTypeOf(facts.labels, call.agentId) : null
   const flag = facts.analysis(call.id, call.command).danger
   const exit = exitOf(call)
+  const isSelected = person.isSelected?.(call) === true
+  const focus = isSelected ? { autoFocus: true as const } : {}
   const status = [
     <Text color={TONE[call.status]} bold>
       {ICON[call.status]}
@@ -293,14 +303,14 @@ const header = (call: BashCall, { els, facts, actions }: CardContext) => {
     return (
       <Box flexDirection="row" gap={1}>
         <Box flexShrink={0}>
-          <Button key={`head-${call.id}`} plain label={`${ICON[call.status]} ${time}`} onPress={() => toggle(call)}>
+          <Button key={`head-${call.id}`} plain label={`${ICON[call.status]} ${time}`} {...focus} onPress={() => toggle(call)}>
             <Box flexDirection="row" gap={1}>
               {status}
             </Box>
           </Button>
         </Box>
         <Box flexShrink={0}>
-          <Button key={`agent-${call.id}`} plain label={`Open ${agentType}'s conversation`} onPress={() => openAgent(agentId)}>
+          <Button key={`agent-${call.id}`} plain label={openAgentLabel(agentType)} {...(isSelected ? { hotkey: AGENT_KEY } : {})} onPress={() => openAgent(agentId)}>
             {tag}
           </Button>
         </Box>
@@ -315,7 +325,7 @@ const header = (call: BashCall, { els, facts, actions }: CardContext) => {
     )
   }
   return (
-    <Button key={`head-${call.id}`} plain label={label} onPress={() => toggle(call)}>
+    <Button key={`head-${call.id}`} plain label={label} {...focus} onPress={() => toggle(call)}>
       <Box flexDirection="row" gap={1}>
         {status}
         {agentType !== null && <Box flexShrink={0}>{tag}</Box>}
@@ -436,7 +446,8 @@ export const EMPTY_HINT = '/shell-lens full: the whole window · /shell-lens set
 export type PaneContext = Omit<CardContext, 'person' | 'actions'> & {
   // Newest first.
   calls: BashCall[]
-  person: Omit<CardContext['person'], 'keys'>
+  // Without selectedId, the keys act on the open card nearest the top.
+  person: Omit<CardContext['person'], 'keys' | 'isSelected'> & { selectedId?: string }
   actions: CardContext['actions'] & { back: () => unknown }
   // Under the header while no command has run.
   hint: string
@@ -451,12 +462,11 @@ export const pane = (ctx: PaneContext) => {
   const { Box, Text, Button } = els
   const { viewAgent, labels } = facts
   const running = calls.filter(c => c.status === 'running').length
-  // The open card nearest the top answers c, o and x while the pane holds the keyboard. One
-  // card only: two buttons of a plugin on one hotkey, the later wins. It draws them as
-  // "c: Copy command", so the keys show; the other open cards keep plain buttons.
-  const keyed = calls.find(person.isOpen)?.id
+  // One card only answers c, o and x: of two buttons of a plugin on one hotkey, the later wins.
+  const { selectedId } = person
+  const keyed = selectedId ?? calls.find(person.isOpen)?.id
   const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})
-  const cardCtx: CardContext = { ...ctx, person: { ...person, keys } }
+  const cardCtx: CardContext = { ...ctx, person: { ...person, keys, isSelected: call => call.id === selectedId } }
   const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
   const summary = (
     <Text dimColor wrap="truncate-end">
