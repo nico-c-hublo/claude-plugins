@@ -244,6 +244,10 @@ const haikuLinesApart = (Text: CardElements['Text'], command: string, ai: Record
 
 const AGENT_KEY = 'a'
 
+export const agentTypeOf = (labels: Record<string, string>, agentId: string) => (labels[agentId] ?? 'subagent').split(': ')[0]!
+
+export const openAgentLabel = (agentType: string) => `Open ${agentType}'s conversation`
+
 const header = (call: BashCall, { els, facts, person, actions }: CardContext) => {
   const { Box, Text, Button } = els
   const { toggle, openAgent } = actions
@@ -252,7 +256,7 @@ const header = (call: BashCall, { els, facts, person, actions }: CardContext) =>
   const title = joinTitle(parts)
   // Only a subagent's command is tagged: Claude's own are the default. The type alone here,
   // its task in the open card.
-  const agentType = call.agentId ? (facts.labels[call.agentId] ?? 'subagent').split(': ')[0]! : null
+  const agentType = call.agentId ? agentTypeOf(facts.labels, call.agentId) : null
   const flag = facts.analysis(call.id, call.command).danger
   const exit = exitOf(call)
   const isSelected = person.isSelected?.(call) === true
@@ -306,7 +310,7 @@ const header = (call: BashCall, { els, facts, person, actions }: CardContext) =>
           </Button>
         </Box>
         <Box flexShrink={0}>
-          <Button key={`agent-${call.id}`} plain label={`Open ${agentType}'s conversation`} {...(isSelected ? { hotkey: AGENT_KEY } : {})} onPress={() => openAgent(agentId)}>
+          <Button key={`agent-${call.id}`} plain label={openAgentLabel(agentType)} {...(isSelected ? { hotkey: AGENT_KEY } : {})} onPress={() => openAgent(agentId)}>
             {tag}
           </Button>
         </Box>
@@ -458,9 +462,7 @@ export const pane = (ctx: PaneContext) => {
   const { Box, Text, Button } = els
   const { viewAgent, labels } = facts
   const running = calls.filter(c => c.status === 'running').length
-  // The open card nearest the top, or the one selected, answers c, o and x while the pane holds the keyboard. One
-  // card only: two buttons of a plugin on one hotkey, the later wins. It draws them as
-  // "c: Copy command", so the keys show; the other open cards keep plain buttons.
+  // One card only answers c, o and x: of two buttons of a plugin on one hotkey, the later wins.
   const { selectedId } = person
   const keyed = selectedId ?? calls.find(person.isOpen)?.id
   const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})

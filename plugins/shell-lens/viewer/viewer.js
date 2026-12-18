@@ -15680,8 +15680,8 @@ var breakdownOf = (command) => {
   return Object.keys(ai).map(Number).sort((a, b) => a - b).map((i) => /* @__PURE__ */ h(Text, null, /* @__PURE__ */ h(Text, {
     color: "suggestion"
   }, code[i]?.trim() ?? ""), ` — ${ai[i]}`));
-}, AGENT_KEY = "a", header = (call, { els, facts, person, actions }) => {
-  let { Box, Text, Button } = els, { toggle, openAgent } = actions, time = timeOf(call, facts.now), parts = titleParts(call, facts.cwd), title = joinTitle(parts), agentType = call.agentId ? (facts.labels[call.agentId] ?? "subagent").split(": ")[0] : null, flag = facts.analysis(call.id, call.command).danger, exit = exitOf(call), isSelected = person.isSelected?.(call) === !0, focus = isSelected ? { autoFocus: !0 } : {}, status = [
+}, AGENT_KEY = "a", agentTypeOf = (labels, agentId) => (labels[agentId] ?? "subagent").split(": ")[0], openAgentLabel = (agentType) => `Open ${agentType}'s conversation`, header = (call, { els, facts, person, actions }) => {
+  let { Box, Text, Button } = els, { toggle, openAgent } = actions, time = timeOf(call, facts.now), parts = titleParts(call, facts.cwd), title = joinTitle(parts), agentType = call.agentId ? agentTypeOf(facts.labels, call.agentId) : null, flag = facts.analysis(call.id, call.command).danger, exit = exitOf(call), isSelected = person.isSelected?.(call) === !0, focus = isSelected ? { autoFocus: !0 } : {}, status = [
     /* @__PURE__ */ h(Text, {
       color: TONE[call.status],
       bold: !0
@@ -15742,7 +15742,7 @@ var breakdownOf = (command) => {
     }, /* @__PURE__ */ h(Button, {
       key: `agent-${call.id}`,
       plain: !0,
-      label: `Open ${agentType}'s conversation`,
+      label: openAgentLabel(agentType),
       ...isSelected ? { hotkey: AGENT_KEY } : {},
       onPress: () => openAgent(agentId)
     }, tag)), /* @__PURE__ */ h(Box, {

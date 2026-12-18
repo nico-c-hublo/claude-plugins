@@ -572,3 +572,19 @@ test('the keyboard reaching the hidden button above the prompt, as Ctrl+X Tab ta
   expect(await closed.find({ type: 'Button', key: 'focus-terminal' })).toBeUndefined()
   await closed.unmount()
 })
+
+test('with an offer above the prompt, Ctrl+X Tab still goes to the terminal pane: its hidden button comes first', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  on('agent.list', () => ({ value: AGENTS as never }))
+  await start($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'rg parse', description: 'Find the parser', agentId: 'ag1' })
+  world.press({ kind: 'agent', agentId: 'ag1' })
+  await clock.settle()
+
+  const offered = await band($)
+  const buttons = await offered.findAll({ type: 'Button' })
+  expect(buttons.map(b => b.key)).toEqual(['focus-terminal', 'view-offer'])
+  await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'focus-terminal', origin: { kind: 'person' } })
+  expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', SPLIT])
+  await offered.unmount()
+})

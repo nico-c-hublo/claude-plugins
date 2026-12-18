@@ -20,7 +20,7 @@ import {
   USAGE,
   type Subcommand,
 } from './command'
-import { breakdowns, card, EMPTY_HINT, ICON, isOpenIn, pane, scope, timeOf, TONE, type CardContext } from './card'
+import { agentTypeOf, breakdowns, card, EMPTY_HINT, ICON, isOpenIn, openAgentLabel, pane, scope, timeOf, TONE, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
 import { add, allCalls, callFor, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
@@ -90,6 +90,11 @@ const copyCommand = async ($: Pick<CoreEngineInterface, 'ui'>, call: BashCall, s
   return copied.isCopied ? 'Command copied' : `Not copied: ${copied.reason}`
 }
 
+const switchView = async ($: Pick<CoreEngineInterface, 'ui'>, agentId: string | undefined) => {
+  const shown = await $.ui.view(agentId === undefined ? {} : { agentId })
+  if (shown.deny) $.ui.toast(`${agentId === undefined ? 'Not back' : 'Not opened'}: ${shown.deny}`)
+}
+
 const actionsFor = (
   $: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model' | 'ui'>,
   surface: UiCopyArgs['surface'],
@@ -105,10 +110,7 @@ const actionsFor = (
   toggleFull: id => update($, full, flip(id)),
   copy: async call => $.ui.toast(await copyCommand($, call, surface)),
   // Puts the agent's transcript in the main view, as /tasks does; the pane then follows it.
-  openAgent: async agentId => {
-    const shown = await $.ui.view({ agentId })
-    if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
-  },
+  openAgent: agentId => switchView($, agentId),
 })
 
 const refreshPaneShown = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
@@ -168,14 +170,12 @@ const viewerState = async ($: StateDollar & Pick<CoreEngineInterface, 'clock'>, 
   }
 }
 
-// The engine moves its view for the person's own press alone, as the viewed agent takes the prompt's
-// next Enter; a key pressed in the viewer is none to it. The switch is offered above the prompt
-// instead, where the keyboard goes, and the press there is theirs.
+// The engine switches its view for the person's own press in Claude Code alone: a key pressed in the
+// viewer can only offer it there.
 const offerView = async ($: StateDollar & Pick<CoreEngineInterface, 'clock'>, agentId: string | undefined) => {
   const { labels } = await allCalls($)
   const id = await $.clock.now()
-  const label =
-    agentId === undefined ? 'Back to the main conversation' : `Open ${(labels[agentId] ?? 'subagent').split(': ')[0]!}'s conversation`
+  const label = agentId === undefined ? 'Back to the main conversation' : openAgentLabel(agentTypeOf(labels, agentId))
   await update($, viewOffer, (): ViewOffer => ({ id, label, ...(agentId === undefined ? {} : { agentId }) }))
   $.clock.after(OFFER_MS, () => void update($, viewOffer, offer => (offer?.id === id ? null : offer)).catch(() => undefined))
   await terminal?.focusClaude()
@@ -414,32 +414,31 @@ export const register: Register = (on, options) => {
       const isOpen = await read($, terminalOpen)
       if (e.props.hasSurvey) return next(e)
       const { Box, Button } = $.ui.resolve(e)
+      // Ctrl+X Tab is a chord of the engine's own, which no hook on keys hears: it moves the keyboard
+      // to the first button above the prompt, this one, drawn nowhere, and ui.focus hears that.
+      const focusTarget = isOpen && (
+        <Box display="none">
+          <Button key={FOCUS_TERMINAL} plain label="Bash pane" onPress={() => terminal?.focus()} />
+        </Box>
+      )
       if (offer !== null && offer.agentId !== e.props.view.agentId) {
-        const { agentId } = offer
         return (
           <Box>
+            {focusTarget}
             <Button
               key="view-offer"
               plain
               hotkey="1"
               label={offer.label}
               onPress={async () => {
-                const shown = await $.ui.view(agentId === undefined ? {} : { agentId })
-                if (shown.deny) $.ui.toast(`Not opened: ${shown.deny}`)
+                await switchView($, offer.agentId)
                 await update($, viewOffer, () => null)
               }}
             />
           </Box>
         )
       }
-      if (!isOpen) return next(e)
-      // Ctrl+X Tab is a chord of the engine's own, which no hook on keys hears: it moves the keyboard
-      // to the first button above the prompt, this one, drawn nowhere, and ui.focus hears that.
-      return (
-        <Box display="none">
-          <Button key={FOCUS_TERMINAL} plain label="Bash pane" onPress={() => terminal?.focus()} />
-        </Box>
-      )
+      return focusTarget || next(e)
     }).catch(($, e, next) => next(e))
 
     on('ui.focus', { component: 'AbovePrompt', element: FOCUS_TERMINAL }, async ($, e, next) =>
@@ -696,10 +695,7 @@ export const register: Register = (on, options) => {
         // A card opened here asks Haiku, the first time, when the tool.call hook did not (the pane
         // hidden in the inline mode).
         ...actionsFor($, e.surface, id => update($, toggled, flip(id)), isOpen, isWorthAsking),
-        back: async () => {
-          const shown = await $.ui.view({})
-          if (shown.deny) $.ui.toast(`Not back: ${shown.deny}`)
-        },
+        back: () => switchView($, undefined),
       },
       calls: list,
       hint: e.surface === 'terminal' ? `Ctrl+X Tab: its keys · ${EMPTY_HINT}` : EMPTY_HINT,

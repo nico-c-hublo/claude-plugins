@@ -48,9 +48,8 @@ export const App = ({ state, act }: { state: ViewerState; act: Act }) => {
   }, [isRunning])
   const now = state.now + Date.now() - receivedAt
 
-  // A ref, not a state: keys read at once (an arrow held down) each go on from the one before, ahead
-  // of the drawing. No id while the keyboard is on the newest row at the top: it then follows the
-  // newest command.
+  // A ref, not a state: keys read at once each go on from the one before, ahead of the drawing.
+  // Without a pinnedId, the keyboard follows the newest command.
   const keyboard = useRef<{ pinnedId: string | null; offset: number }>({ pinnedId: null, offset: 0 })
   const [, redraw] = useReducer((n: number) => n + 1, 0)
   const viewport = useRef<DOMElement | null>(null)
