@@ -117,15 +117,18 @@ What `/shell-lens` prints is for you alone: none of it goes to Claude.
 - `/shell-lens` opens it at any width: docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise.
 - Over the whole window (`full`), explanations are always beside their line and output lines wrap instead of being cut.
 
+**In a terminal pane**: with the option *Where the pane opens* set to `terminal`, and Claude Code running in [Rex](https://www.superlogical.com/rex/docs), the pane opens in a Rex pane of its own, right of Claude Code's and 35% of the width, without taking the keyboard, instead of beside the transcript. Commands show there as they start, with their output when they end and Haiku's lines when they arrive. It closes with Claude Code, a crash included, and with `/shell-lens close`; `/shell-lens` opens it again. It is drawn by `viewer/viewer.js`, run by `bun` or `node` 22 or newer, looked for on the `PATH`, then where bun, mise, Volta and asdf install them. Outside Rex, or with neither runtime, the pane opens in Claude Code, with a note saying why. Its keys come later: for now it shows the commands, the newest open.
+
 **While the pane is closed**, the status line under the prompt counts running commands: `◐ 2 running`. In the desktop app, the minimized pane shows the running count and the newest command with its status and time.
 
 ## Options
 
-Set them in `/config` (rows `shell-lens.openAtStart`, `shell-lens.explain`, `shell-lens.transcript`, `shell-lens.outputLines`), in one line such as `/config shell-lens.transcript=inline`, or on the plugin's page in `/plugin`. A change takes effect at once.
+Set them in `/config` (rows `shell-lens.openAtStart`, `shell-lens.pane`, `shell-lens.explain`, `shell-lens.transcript`, `shell-lens.outputLines`), in one line such as `/config shell-lens.transcript=inline`, or on the plugin's page in `/plugin`. A change takes effect at once.
 
 | Option | Default | What it does |
 | --- | --- | --- |
 | Open the pane at start | on | Off: open it with `/shell-lens` when you want it. |
+| Where the pane opens | `app` | `app`: beside the transcript, drawn by Claude Code. `terminal`: in a terminal pane beside Claude Code's (see [Use](#use)). |
 | Model explanation | `complex` | `complex`: Haiku explains commands of three or more steps, with a nested script, or longer than 160 characters. `always`: every command. `off`: built-in breakdown only, no model calls. |
 | Tool runs in the transcript | `compact` | `compact`, `unfold` or `inline`: see [In the transcript](#in-the-transcript). |
 | Output lines | `15` | How many last output lines each command shows before **Full output**. |
@@ -168,7 +171,7 @@ bun run build
 npx tsc -p .
 ```
 
-`bun test` runs the committed `viewer.js` under bun and node as well: build before it. `node viewer.js tests/fixture.json` draws the test fixture in a terminal (piped, it draws once and ends).
+`bun test` runs the committed `viewer.js` under bun and node as well: build before it. `node viewer.js tests/fixture.json` draws the test fixture in a terminal (piped, it draws once and ends). `node viewer.js --bridge <socket>` is the bridge the mod starts: it relays each line on its input, one state, to `node viewer.js <socket>`, which draws each as it comes.
 
 `claude plugin test` runs the tests but checks no types: `tsc` type-checks the hooks (`register.tsx` included), the state contract in `types/` and the tests. It reads the types Claude Code writes to `.claude-plugin/types/` (ignored by git) when it loads the plugin from this folder; in a fresh clone or worktree, start one session with `claude --plugin-dir plugins/shell-lens` first.
 
@@ -188,7 +191,9 @@ npx tsc -p .
 | `hooks/history.ts` | Keeps the calls and the saved history (the only writer). |
 | `hooks/card.tsx` | Draws one call's card, open or folded, from the call and a context holding everything it reads, and the pane around the cards: its header and list. |
 | `hooks/register.tsx` | The hooks: what each event does, Haiku's requests, and the pane's state. |
-| `viewer/` | The viewer, which draws the pane in a terminal pane: `card.tsx` with Ink versions of its elements, built into the committed `viewer/viewer.js`. |
+| `hooks/terminal.ts` | The terminal pane: finds a runtime, starts the bridge, opens the pane and sends it the state. |
+| `hooks/hosts/` | The multiplexers the terminal pane opens in (Rex), behind one `Host` interface. |
+| `viewer/` | The viewer, which draws the pane in a terminal pane: `card.tsx` with Ink versions of its elements, built into the committed `viewer/viewer.js`, which is the bridge as well (`src/bridge.ts`, `src/follow.ts`). |
 
 Two engine rules shape the split, because the engine reads a hooks module before running it:
 

@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import { render, renderToString } from 'ink'
-import { createElement as el } from 'react'
+import { createElement as el, type ReactElement } from 'react'
 
-import { App } from '../src/app'
+import { App, Live } from '../src/app'
 import { highlight } from '../src/highlight'
 import { screen, type ViewerState } from '../src/view'
 import fixture from './fixture.json'
@@ -108,7 +108,8 @@ test('shell is coloured by token: keywords, built-ins, strings, variables, comme
 })
 
 // The app in a terminal of 100 by 60 that keeps each frame it is sent.
-const live = (state: ViewerState) => {
+const live = (state: ViewerState) => mounted(el(App, { state }))
+const mounted = (node: ReactElement) => {
   const stdout = Object.assign(new EventEmitter(), {
     columns: 100,
     rows: 60,
@@ -119,7 +120,7 @@ const live = (state: ViewerState) => {
       return true
     },
   })
-  const app = render(el(App, { state }), { stdout: stdout as never, debug: true, interactive: true, patchConsole: false })
+  const app = render(node, { stdout: stdout as never, debug: true, interactive: true, patchConsole: false })
   return { stdout, app, last: () => stdout.frames.at(-1)!.replace(ESCAPES, '') }
 }
 
@@ -137,6 +138,19 @@ test('resizing the terminal redraws at the new width', async () => {
 test("elapsed times count from the mod's clock, not this machine's", () => {
   const { app, last } = live(only(ID.running))
   expect(last()).toMatch(/◐ +5\.0s Build the app/)
+  app.unmount()
+})
+
+test('a live viewer waits for the first state, then draws each one it gets', async () => {
+  let draw: (state: ViewerState) => void = () => undefined
+  const { app, last } = mounted(el(Live, { feed: set => (draw = set) }))
+  expect(last()).toContain('Waiting for Claude Code…')
+  draw(only(ID.failed))
+  await new Promise(done => setTimeout(done, 50))
+  expect(last()).toContain('1 command · all agents · newest first')
+  draw(only(ID.failed, ID.delete))
+  await new Promise(done => setTimeout(done, 50))
+  expect(last()).toContain('2 commands · all agents · newest first')
   app.unmount()
 })
 

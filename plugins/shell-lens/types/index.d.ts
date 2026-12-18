@@ -30,6 +30,19 @@ export type BashCall = {
 
 export type AgentLabels = Record<string, string>
 
+// What the mod sends the viewer: the calls the in-app pane would show, newest first, as filtered
+// for the view, and what draws them.
+export type ViewerState = {
+  cwd: string
+  calls: BashCall[]
+  agents: AgentLabels
+  view: { agentId?: string }
+  outputLines: number
+  // The mod's clock when it sent the state: elapsed times count on from it, whatever the viewer's
+  // machine's clock says.
+  now: number
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'shell-lens': {

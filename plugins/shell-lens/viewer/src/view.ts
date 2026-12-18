@@ -1,20 +1,15 @@
 import type { ReactElement } from 'react'
 
-import type { AgentLabels, BashCall } from '../../types'
+import type { ViewerState } from '../../types'
 import { breakdowns, EMPTY_HINT, isOpenIn, pane } from '../../hooks/card'
 import { elements } from './elements'
 
-// What the mod sends the viewer: the calls the in-app pane would show, newest first, as filtered
-// for the view, and what draws them.
-export type ViewerState = {
-  cwd: string
-  calls: BashCall[]
-  agents: AgentLabels
-  view: { agentId?: string }
-  outputLines: number
-  // The mod's clock when it sent the state: elapsed times count on from it, whatever this
-  // machine's clock says.
-  now: number
+export type { ViewerState } from '../../types'
+
+// A state missing a field draws with its default; one without calls is none.
+export const withDefaults = (state: Partial<ViewerState>): ViewerState => {
+  if (!Array.isArray(state.calls)) throw new Error('no calls list')
+  return { cwd: '/', agents: {}, view: {}, outputLines: 15, now: Date.now(), ...state, calls: state.calls }
 }
 
 // What the person changed from the default, in the viewer itself.

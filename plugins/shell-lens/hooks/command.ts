@@ -34,6 +34,10 @@ export const openedText = (isFull: boolean, opened: UiOpenResult) => {
 
 export const CLOSED = 'Bash pane closed. /shell-lens opens it again.'
 
+export const TERMINAL_OPENED = 'Bash pane opened in a terminal pane beside this one. /shell-lens close closes it.'
+export const TERMINAL_OPEN = 'The Bash pane is open in the terminal pane beside this one. /shell-lens close closes it.'
+export const fallbackText = (reason: string) => `No terminal pane: ${reason}. The Bash pane opens in Claude Code instead.`
+
 const shown = (value: ConfigValue) =>
   typeof value === 'boolean' ? (value ? 'on' : 'off') : Array.isArray(value) ? value.join(', ') : String(value)
 

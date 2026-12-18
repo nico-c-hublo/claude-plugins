@@ -1,6 +1,6 @@
 {
   "name": "shell-lens",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "author": {
     "name": "nico-c-hublo"
   },
@@ -12,6 +12,13 @@
       "title": "Open the pane at start",
       "description": "Open the Bash pane when a session starts. Off: open it with /shell-lens.",
       "default": true
+    },
+    "pane": {
+      "type": "string",
+      "title": "Where the pane opens",
+      "description": "app: beside the transcript, drawn by Claude Code. terminal: in a pane of the multiplexer Claude Code runs in (Rex), right of Claude Code's pane, run by bun or node 22 or newer; without either, the pane opens in Claude Code.",
+      "options": ["app", "terminal"],
+      "default": "app"
     },
     "explain": {
       "type": "string",
