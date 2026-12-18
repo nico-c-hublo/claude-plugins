@@ -14363,6 +14363,30 @@ var TOKEN = /(#.*$)|('[^']*'?|"(?:\\.|[^"\\])*"?)|(\$\{[^}]*\}?|\$[A-Za-z_][A-Za
   return tokens;
 };
 
+// viewer/src/press.ts
+init_react_production();
+var PressablesContext = $createContext(null), usePressable = (onPress) => {
+  let pressables = $useContext(PressablesContext), ref = $useRef(null);
+  return $useLayoutEffect(() => {
+    let node = ref.current;
+    if (pressables === null || node === null)
+      return;
+    let pressable = { node, onPress };
+    return pressables.add(pressable), () => void pressables.delete(pressable);
+  }, [pressables, onPress]), ref;
+}, isWithin = (node, ancestor) => {
+  for (let at = node;at !== void 0; at = at.parentNode)
+    if (at === ancestor)
+      return !0;
+  return !1;
+}, covers = (node, { x, y }) => {
+  let box = measure_element_default(node);
+  return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
+}, isInViewport = (viewport, cell) => viewport !== null && covers(viewport, cell), pressableAt = (pressables, viewport, offset, cell) => {
+  let isScrolled = isInViewport(viewport, cell), laidOut = isScrolled ? { x: cell.x, y: cell.y + offset } : cell;
+  return [...pressables].find(({ node }) => isWithin(node, viewport) === isScrolled && covers(node, laidOut));
+};
+
 // viewer/src/scroll.ts
 init_react_production();
 var bottomOf = ({ top, height }) => top + height, reveal = (offset, span, viewHeight) => {
@@ -14391,13 +14415,13 @@ var bottomOf = ({ top, height }) => top + height, reveal = (offset, span, viewHe
     return { index, offset };
   let isTall = previous.height >= viewHeight;
   return { index: index - 1, offset: isTall ? bottomOf(previous) - viewHeight : reveal(offset, previous, viewHeight) };
-}, page = ({ index, offset }, spans, viewHeight, direction) => {
-  let moved = clamp2(offset + direction * Math.max(1, viewHeight - 1), spans, viewHeight), isInView = (span) => span.top < moved + viewHeight && bottomOf(span) > moved, selected = spans[index];
+}, scrollBy = ({ index, offset }, spans, viewHeight, rows) => {
+  let moved = clamp2(offset + rows, spans, viewHeight), isInView = (span) => span.top < moved + viewHeight && bottomOf(span) > moved, selected = spans[index];
   if (selected !== void 0 && isInView(selected))
     return { index, offset: moved };
   let withHeader = spans.findIndex((span) => span.top >= moved && isInView(span));
   return { index: withHeader >= 0 ? withHeader : Math.max(0, spans.findIndex(isInView)), offset: moved };
-}, ScrollerContext = $createContext(null);
+}, page = (place, spans, viewHeight, direction) => scrollBy(place, spans, viewHeight, direction * Math.max(1, viewHeight - 1)), indexAt = (row, spans) => spans.findIndex((span) => span.top <= row && row < bottomOf(span)), ScrollerContext = $createContext(null);
 
 // viewer/src/elements.ts
 var THEME = {
@@ -14453,17 +14477,50 @@ var THEME = {
     return () => clearInterval(timer);
   }, []), $createElement(Text, null, $createElement(Text, { color: paint(color) }, FRAMES[frame]), ` ${String(label)}`);
 }, KeysContext = $createContext(!1), FOCUS_BAR = { left: "▌", topLeft: "", top: "", topRight: "", right: "", bottomRight: "", bottom: "", bottomLeft: "" }, FOCUSED = { borderStyle: FOCUS_BAR, borderTop: !1, borderRight: !1, borderBottom: !1, borderLeftColor: ACCENT }, Button = ({ label, hotkey, plain, dimColor, variant, autoFocus, onPress, children }) => {
-  let hasKeys = $useContext(KeysContext);
+  let hasKeys = $useContext(KeysContext), ref = usePressable(onPress);
   if (use_input_default((input, key) => {
     if (key.eventType !== "release" && !key.ctrl && !key.meta && input.toLowerCase() === hotkey)
       onPress();
   }, { isActive: hasKeys && hotkey !== void 0 }), $Children.count(children) > 0)
-    return $createElement(Box_default, { flexDirection: hotkey ? "row" : "column", ...autoFocus ? FOCUSED : { paddingLeft: 1 } }, ...hotkey ? [$createElement(Text, null, $createElement(Text, { color: ACCENT }, String(hotkey)), ": ")] : [], children);
-  let text = $createElement(Text, { dimColor: dimColor === !0, bold: variant === "primary" }, String(label ?? ""));
-  if (plain)
-    return $createElement(Text, null, ...hotkey ? [$createElement(Text, { color: ACCENT }, String(hotkey)), ": "] : [], text);
-  return $createElement(Text, null, "[", text, "]");
+    return $createElement(Box_default, { ref, flexDirection: hotkey ? "row" : "column", ...autoFocus ? FOCUSED : { paddingLeft: 1 } }, ...hotkey ? [$createElement(Text, null, $createElement(Text, { color: ACCENT }, String(hotkey)), ": ")] : [], children);
+  let text = $createElement(Text, { dimColor: dimColor === !0, bold: variant === "primary" }, String(label ?? "")), shown = plain ? [...hotkey ? [$createElement(Text, { color: ACCENT }, String(hotkey)), ": "] : [], text] : ["[", text, "]"];
+  return $createElement(Box_default, { ref, alignSelf: "flex-start" }, $createElement(Text, null, ...shown));
 }, elements = { Box: Box2, Text: Text2, Button, Code, Link, Progress };
+
+// viewer/src/mouse.ts
+init_react_production();
+var MOUSE_ON = "\x1B[?1000h\x1B[?1006h", MOUSE_OFF = "\x1B[?1006l\x1B[?1000l", REPORT = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g, UNFINISHED_REPORT = /\x1b(?:\[(?:<[\d;]*)?)?$/, LEFT = 0, WHEEL_UP = 64, WHEEL_DOWN = 65, eventOf = (button, column, row, isRelease) => {
+  if (isRelease)
+    return null;
+  if (button === LEFT)
+    return { kind: "press", x: column - 1, y: row - 1 };
+  if (button === WHEEL_UP)
+    return { kind: "wheel", direction: -1 };
+  if (button === WHEEL_DOWN)
+    return { kind: "wheel", direction: 1 };
+  return null;
+}, mouseReader = (onMouse) => {
+  let rest = "";
+  return (piece) => {
+    let text = rest + piece;
+    rest = UNFINISHED_REPORT.exec(text)?.[0] ?? "";
+    for (let [, button, column, row, end] of text.matchAll(REPORT)) {
+      let event = eventOf(Number(button), Number(column), Number(row), end === "m");
+      if (event !== null)
+        onMouse(event);
+    }
+  };
+}, useMouse = (onMouse, { isActive }) => {
+  let { stdin } = use_stdin_default(), { stdout } = useStdout(), handle = $useEffectEvent(onMouse);
+  $useEffect(() => {
+    if (!isActive)
+      return;
+    let read = mouseReader((event) => handle(event)), onData = (chunk) => read(String(chunk));
+    return stdin.on("data", onData), stdout.write(MOUSE_ON), () => {
+      stdin.off("data", onData), stdout.write(MOUSE_OFF);
+    };
+  }, [isActive, stdin, stdout]);
+};
 
 // hooks/format.ts
 var elapsed = (ms) => {
@@ -15927,7 +15984,7 @@ var withDefaults = (state) => {
 });
 
 // viewer/src/app.ts
-var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to Claude Code · q: close", NOTICE_MS = 2000, measure = (viewport, items) => {
+var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to Claude Code · q: close", NOTICE_MS = 2000, WHEEL_ROWS = 3, measure = (viewport, items) => {
   let spans = [], top = 0;
   for (let item of items) {
     let height = item === null ? 0 : measure_element_default(item).height;
@@ -15955,15 +16012,15 @@ var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to C
     offset: keyboard.current.offset
   }), goTo = ({ index, offset }) => {
     keyboard.current = { pinnedId: index === 0 && offset === 0 ? null : calls[index]?.id ?? null, offset }, redraw();
-  }, measured = () => measure(viewport.current, items.current.slice(0, calls.length)), last = $useRef(null);
+  }, measured = () => measure(viewport.current, items.current.slice(0, calls.length)), pressables = $useRef(/* @__PURE__ */ new Set).current, lastDrawn = $useRef(/* @__PURE__ */ new Map);
   $useLayoutEffect(() => {
-    let { spans, viewHeight } = measured(), { index, offset } = placeNow(), { pinnedId } = keyboard.current, selected = calls[index], span = spans[index], before = last.current;
-    if (last.current = selected === void 0 || span === void 0 ? null : { id: selected.id, top: span.top, isOpen: isOpen(selected) }, pinnedId !== null && selected?.id !== pinnedId)
+    let { spans, viewHeight } = measured(), { index, offset } = placeNow(), { pinnedId } = keyboard.current, selected = calls[index], span = spans[index], before = selected && lastDrawn.current.get(selected.id);
+    if (lastDrawn.current = new Map(calls.map((call, i) => [call.id, { top: spans[i]?.top ?? 0, isOpen: isOpen(call) }])), pinnedId !== null && selected?.id !== pinnedId)
       return goTo({ index: 0, offset: 0 });
     if (selected === void 0 || span === void 0)
       return;
     let next = offset;
-    if (before?.id === selected.id) {
+    if (before !== void 0) {
       if (pinnedId !== null)
         next += span.top - before.top;
       if (before.isOpen !== isOpen(selected))
@@ -15993,9 +16050,20 @@ var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to C
       act({ kind: "toggle", id: selected.id });
     else if (letter === "c" && !isOpen(selected))
       act({ kind: "copy", id: selected.id });
+  }, { isActive: hasKeyboard }), useMouse((event) => {
+    let { spans, viewHeight } = measured(), place = placeNow();
+    if (event.kind === "wheel")
+      return goTo(scrollBy(place, spans, viewHeight, event.direction * WHEEL_ROWS));
+    let { offset } = place, pressed = pressableAt(pressables, viewport.current, offset, event);
+    if (isInViewport(viewport.current, event)) {
+      let index = indexAt(event.y - measure_element_default(viewport.current).y + offset, spans);
+      if (index >= 0)
+        goTo({ index, offset });
+    }
+    pressed?.onPress();
   }, { isActive: hasKeyboard });
   let { index, offset } = placeNow(), notice = useNotice(state.notice);
-  return $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, $createElement(Box_default, { flexGrow: 1, flexShrink: 1, flexBasis: 0, overflow: "hidden" }, $createElement(KeysContext.Provider, { value: hasKeyboard }, $createElement(ScrollerContext.Provider, { value: { offset, viewport, items } }, screen(state, { columns, now, selectedId: calls[index]?.id, act })))), $createElement(Box_default, { flexShrink: 0, height: 1 }, $createElement(Text, { dimColor: notice === null, wrap: "truncate-end" }, notice ?? KEY_HINT)));
+  return $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, $createElement(Box_default, { flexGrow: 1, flexShrink: 1, flexBasis: 0, overflow: "hidden" }, $createElement(KeysContext.Provider, { value: hasKeyboard }, $createElement(PressablesContext.Provider, { value: pressables }, $createElement(ScrollerContext.Provider, { value: { offset, viewport, items } }, screen(state, { columns, now, selectedId: calls[index]?.id, act }))))), $createElement(Box_default, { flexShrink: 0, height: 1 }, $createElement(Text, { dimColor: notice === null, wrap: "truncate-end" }, notice ?? KEY_HINT)));
 }, Live = ({ feed, act }) => {
   let [state, setState] = $useState(null);
   return $useEffect(() => feed(setState), [feed]), state === null ? $createElement(Text, { dimColor: !0 }, "Waiting for Claude Code…") : $createElement(App2, { state, act });

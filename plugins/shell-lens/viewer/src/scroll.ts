@@ -38,15 +38,20 @@ export const stepUp = ({ index, offset }: Place, spans: Span[], viewHeight: numb
   return { index: index - 1, offset: isTall ? bottomOf(previous) - viewHeight : reveal(offset, previous, viewHeight) }
 }
 
-// The selection stays in view: a card paged past hands it to the first one whose header shows.
-export const page = ({ index, offset }: Place, spans: Span[], viewHeight: number, direction: 1 | -1): Place => {
-  const moved = clamp(offset + direction * Math.max(1, viewHeight - 1), spans, viewHeight)
+// The selection stays in view: a card scrolled past hands it to the first one whose header shows.
+export const scrollBy = ({ index, offset }: Place, spans: Span[], viewHeight: number, rows: number): Place => {
+  const moved = clamp(offset + rows, spans, viewHeight)
   const isInView = (span: Span) => span.top < moved + viewHeight && bottomOf(span) > moved
   const selected = spans[index]
   if (selected !== undefined && isInView(selected)) return { index, offset: moved }
   const withHeader = spans.findIndex(span => span.top >= moved && isInView(span))
   return { index: withHeader >= 0 ? withHeader : Math.max(0, spans.findIndex(isInView)), offset: moved }
 }
+
+export const page = (place: Place, spans: Span[], viewHeight: number, direction: 1 | -1) =>
+  scrollBy(place, spans, viewHeight, direction * Math.max(1, viewHeight - 1))
+
+export const indexAt = (row: number, spans: Span[]) => spans.findIndex(span => span.top <= row && row < bottomOf(span))
 
 // What the app gives the box that scrolls: how far, and where to leave what it measures.
 export type Scroller = {

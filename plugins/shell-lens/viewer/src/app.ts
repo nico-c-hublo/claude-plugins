@@ -3,13 +3,16 @@ import { createElement as el, useEffect, useLayoutEffect, useMemo, useReducer, u
 
 import type { ViewerAction } from '../../types'
 import { KeysContext } from './elements'
-import { clamp, page, reveal, ScrollerContext, stepDown, stepUp, type Place, type Span } from './scroll'
+import { useMouse } from './mouse'
+import { isInViewport, pressableAt, PressablesContext, type Pressable } from './press'
+import { clamp, indexAt, page, reveal, scrollBy, ScrollerContext, stepDown, stepUp, type Place, type Span } from './scroll'
 import { isOpenInState, screen, type ViewerState } from './view'
 
 export type Act = (action: ViewerAction) => void
 
 const KEY_HINT = '↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to Claude Code · q: close'
 const NOTICE_MS = 2_000
+const WHEEL_ROWS = 3
 
 const measure = (viewport: DOMElement | null, items: (DOMElement | null)[]) => {
   const spans: Span[] = []
@@ -66,19 +69,21 @@ export const App = ({ state, act }: { state: ViewerState; act: Act }) => {
   }
   const measured = () => measure(viewport.current, items.current.slice(0, calls.length))
 
-  const last = useRef<{ id: string; top: number; isOpen: boolean } | null>(null)
+  const pressables = useRef(new Set<Pressable>()).current
+
+  const lastDrawn = useRef(new Map<string, { top: number; isOpen: boolean }>())
   useLayoutEffect(() => {
     const { spans, viewHeight } = measured()
     const { index, offset } = placeNow()
     const { pinnedId } = keyboard.current
     const selected = calls[index]
     const span = spans[index]
-    const before = last.current
-    last.current = selected === undefined || span === undefined ? null : { id: selected.id, top: span.top, isOpen: isOpen(selected) }
+    const before = selected && lastDrawn.current.get(selected.id)
+    lastDrawn.current = new Map(calls.map((call, i) => [call.id, { top: spans[i]?.top ?? 0, isOpen: isOpen(call) }]))
     if (pinnedId !== null && selected?.id !== pinnedId) return goTo({ index: 0, offset: 0 })
     if (selected === undefined || span === undefined) return
     let next = offset
-    if (before?.id === selected.id) {
+    if (before !== undefined) {
       // A command started above pushes the rows down: the one the person is on stays where it was.
       if (pinnedId !== null) next += span.top - before.top
       if (before.isOpen !== isOpen(selected)) next = reveal(next, span, viewHeight)
@@ -108,6 +113,22 @@ export const App = ({ state, act }: { state: ViewerState; act: Act }) => {
     { isActive: hasKeyboard },
   )
 
+  useMouse(
+    event => {
+      const { spans, viewHeight } = measured()
+      const place = placeNow()
+      if (event.kind === 'wheel') return goTo(scrollBy(place, spans, viewHeight, event.direction * WHEEL_ROWS))
+      const { offset } = place
+      const pressed = pressableAt(pressables, viewport.current, offset, event)
+      if (isInViewport(viewport.current, event)) {
+        const index = indexAt(event.y - measureElement(viewport.current!).y + offset, spans)
+        if (index >= 0) goTo({ index, offset })
+      }
+      pressed?.onPress()
+    },
+    { isActive: hasKeyboard },
+  )
+
   const { index, offset } = placeNow()
   const notice = useNotice(state.notice)
   return el(
@@ -120,7 +141,11 @@ export const App = ({ state, act }: { state: ViewerState; act: Act }) => {
       el(
         KeysContext.Provider,
         { value: hasKeyboard },
-        el(ScrollerContext.Provider, { value: { offset, viewport, items } }, screen(state, { columns, now, selectedId: calls[index]?.id, act })),
+        el(
+          PressablesContext.Provider,
+          { value: pressables },
+          el(ScrollerContext.Provider, { value: { offset, viewport, items } }, screen(state, { columns, now, selectedId: calls[index]?.id, act })),
+        ),
       ),
     ),
     el(Box, { flexShrink: 0, height: 1 }, el(Text, { dimColor: notice === null, wrap: 'truncate-end' }, notice ?? KEY_HINT)),

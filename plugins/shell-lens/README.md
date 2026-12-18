@@ -134,7 +134,9 @@ What `/shell-lens` prints is for you alone: none of it goes to Claude.
 | `Esc` | Give the keyboard back to Claude Code, out of the zoom as well |
 | `q` | Close the pane, until the next `/shell-lens` |
 
-`a` and `b` take you to Claude Code, where a line above the prompt offers the switch for 30 seconds: press `1` in the empty prompt, or click it. Claude Code changes its view only on a key pressed in Claude Code itself, because your next prompt then goes to that subagent.
+The mouse works there too: click a row to open or fold it, or a button to do what its key does, and scroll with the wheel. Because the viewer takes the mouse, a plain drag no longer selects text: hold `Shift` while you drag (`Option` in some terminals, such as iTerm2).
+
+`a` and `b`, or a click on `⑂` or **Back to main**, take you to Claude Code, where a line above the prompt offers the switch for 30 seconds: press `1` in the empty prompt, or click it. Claude Code changes its view only on a key pressed in Claude Code itself, because your next prompt then goes to that subagent.
 
 **While the pane is closed**, the status line under the prompt counts running commands: `◐ 2 running`. In the desktop app, the minimized pane shows the running count and the newest command with its status and time.
 
@@ -210,7 +212,7 @@ npx tsc -p .
 | `hooks/register.tsx` | The hooks: what each event does, Haiku's requests, and the pane's state. |
 | `hooks/terminal.ts` | The terminal pane: finds a runtime, starts the bridge, opens the pane, sends it the state and reads the person's actions back. |
 | `hooks/hosts/` | The multiplexers the terminal pane opens in (Rex), behind one `Host` interface. |
-| `viewer/` | The viewer, which draws the pane in a terminal pane: `card.tsx` with Ink versions of its elements, built into the committed `viewer/viewer.js`, which is the bridge as well (`src/bridge.ts`, `src/follow.ts`). `src/app.ts` reads the keys, `src/scroll.ts` says where they lead. |
+| `viewer/` | The viewer, which draws the pane in a terminal pane: `card.tsx` with Ink versions of its elements, built into the committed `viewer/viewer.js`, which is the bridge as well (`src/bridge.ts`, `src/follow.ts`). `src/app.ts` answers the keys and the mouse, `src/scroll.ts` says where they lead, `src/mouse.ts` reads the mouse and `src/press.ts` finds the button under it. |
 
 Two engine rules shape the split, because the engine reads a hooks module before running it:
 
