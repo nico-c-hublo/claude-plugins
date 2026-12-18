@@ -62,6 +62,8 @@ declare module 'claude-code' {
       paneShown: boolean
       // Whether the terminal pane is open: a reload ends it, and opens it again.
       terminalOpen: boolean
+      // Whether the person was told why the terminal pane did not open: once a session, reloads included.
+      fallbackTold: boolean
       // In the inline transcript mode, the calls whose card the person opened there: a card is
       // folded to its header until then.
       inlineOpened: string[]

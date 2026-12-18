@@ -44,6 +44,7 @@ const tick = atom({ plugin: 'shell-lens', key: 'tick' } as const, 0)
 const summaries = atom({ plugin: 'shell-lens', key: 'summaries' } as const, '')
 const paneShown = atom({ plugin: 'shell-lens', key: 'paneShown' } as const, true)
 const terminalOpen = atom({ plugin: 'shell-lens', key: 'terminalOpen' } as const, false)
+const fallbackTold = atom({ plugin: 'shell-lens', key: 'fallbackTold' } as const, false)
 const inlineOpened = atom({ plugin: 'shell-lens', key: 'inlineOpened' } as const, [])
 const asking = atom({ plugin: 'shell-lens', key: 'asking' } as const, [])
 const asked = atom({ plugin: 'shell-lens', key: 'asked' } as const, [])
@@ -277,7 +278,10 @@ export const register: Register = (on, options) => {
     if (isOpening && paneMode === 'terminal' && e.isInteractive)
       void openTerminal($, frame).then(async reason => {
         if (reason === null) return askForTerminal($, viewAgent, isWorthAskingLate)
-        $.ui.toast(fallbackText(reason))
+        if (!(await read($, fallbackTold))) {
+          await update($, fallbackTold, () => true)
+          $.ui.toast(fallbackText(reason))
+        }
         await $.ui.open({ id: PANE, title: TITLE })
       })
     // A reload runs this again and drops the requests in flight: no card goes on waiting for them.

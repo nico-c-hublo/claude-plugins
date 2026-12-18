@@ -2,7 +2,9 @@
 
 The terminal pane, opened by the multiplexer beside Claude Code's pane, is drawn by a viewer written in TypeScript with Ink. It reuses `card.tsx` as is, giving it Ink versions of the six elements it takes, so commands are laid out by one piece of code in both panes. The viewer ships as one committed bundle (Ink and React inside), runnable by `bun` or `node` with no install step, because Claude Code copies a plugin's folder as is and does not install dependencies for a plugin loaded in place.
 
-The mod talks to the viewer through a bridge: the same bundle run with `--bridge`, held by the mod with `$.process.open`, listening on a Unix socket in the plugin's data folder that the viewer connects to. The mod sends the whole state on each change; the viewer's actions come back on the bridge's output. When Claude Code ends, even by a crash, the bridge's input closes, the bridge exits, and the viewer and its pane close with it.
+The mod talks to the viewer through a bridge: the same bundle run with `--bridge`, held by the mod with `$.process.open`, listening on a Unix socket that the viewer connects to. The socket is in a private temp folder, a new one for each bridge: at a path used again, a bridge ending late removes the socket of the next one. The mod sends the whole state on each change. The bridge's output comes back to the mod: where it listens, then that the viewer connected, and later the viewer's actions.
+
+The pane lives as long as the bridge. When Claude Code ends, even by a crash, the bridge's input closes, the bridge exits, and the viewer and its pane close with it. When the viewer leaves, its pane closed by hand, the bridge exits too, which tells the mod. A reload of the mod ends the bridge, so the mod opens a new pane.
 
 ## Considered options
 
