@@ -3,6 +3,7 @@ import { Children, createContext, createElement as el, useContext, useEffect, us
 
 import type { CardElements } from '../../hooks/card'
 import { highlight } from './highlight'
+import { usePressable } from './press'
 import { ScrollerContext } from './scroll'
 
 type Props = Record<string, unknown> & { children?: ReactNode }
@@ -55,7 +56,7 @@ const ScrollBox = ({ children, ...rest }: Props) => {
   )
 }
 
-// Ink has no pointer, and no scrolling of its own.
+// Ink has no hover, and no scrolling of its own.
 const Box = ({ hover, overflowX, overflowY, mono, blur, anchor, borderColor, backgroundColor, children, ...rest }: Props) =>
   el(
     (overflowY === 'scroll' ? ScrollBox : InkBox) as typeof InkBox,
@@ -129,6 +130,7 @@ const FOCUSED = { borderStyle: FOCUS_BAR, borderTop: false, borderRight: false, 
 // draws its bar.
 const Button = ({ label, hotkey, plain, dimColor, variant, autoFocus, onPress, children }: Props) => {
   const hasKeys = useContext(KeysContext)
+  const ref = usePressable(onPress as () => unknown)
   useInput(
     (input, key) => {
       if (key.eventType !== 'release' && !key.ctrl && !key.meta && input.toLowerCase() === hotkey) (onPress as () => unknown)()
@@ -138,13 +140,14 @@ const Button = ({ label, hotkey, plain, dimColor, variant, autoFocus, onPress, c
   if (Children.count(children) > 0)
     return el(
       InkBox,
-      { flexDirection: hotkey ? 'row' : 'column', ...(autoFocus ? FOCUSED : { paddingLeft: 1 }) },
+      { ref, flexDirection: hotkey ? 'row' : 'column', ...(autoFocus ? FOCUSED : { paddingLeft: 1 }) },
       ...(hotkey ? [el(InkText, null, el(InkText, { color: ACCENT }, String(hotkey)), ': ')] : []),
       children,
     )
   const text = el(InkText, { dimColor: dimColor === true, bold: variant === 'primary' }, String(label ?? ''))
-  if (plain) return el(InkText, null, ...(hotkey ? [el(InkText, { color: ACCENT }, String(hotkey)), ': '] : []), text)
-  return el(InkText, null, '[', text, ']')
+  const shown = plain ? [...(hotkey ? [el(InkText, { color: ACCENT }, String(hotkey)), ': '] : []), text] : ['[', text, ']']
+  // As wide as its text, not as the card: the space beside it is not the button.
+  return el(InkBox, { ref, alignSelf: 'flex-start' }, el(InkText, null, ...shown))
 }
 
 // card.tsx types them as Claude Code's element constructors; here they are React components.

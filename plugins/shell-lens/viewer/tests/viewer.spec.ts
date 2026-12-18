@@ -9,6 +9,7 @@ import { createElement as el, type ReactElement } from 'react'
 import type { ViewerAction } from '../../types'
 import { App, Live } from '../src/app'
 import { highlight } from '../src/highlight'
+import { MOUSE_OFF, MOUSE_ON, mouseReader, type MouseEvent } from '../src/mouse'
 import { screen, withDefaults, type ViewerState } from '../src/view'
 import fixture from './fixture.json'
 
@@ -118,8 +119,10 @@ const mounted = (node: ReactElement, rows = 60) => {
     rows,
     isTTY: true,
     frames: [] as string[],
-    write(frame: string, onWritten?: () => void) {
-      this.frames.push(frame)
+    modes: [] as string[],
+    write(text: string, onWritten?: () => void) {
+      if (text === MOUSE_ON || text === MOUSE_OFF) this.modes.push(text)
+      else this.frames.push(text)
       onWritten?.()
       return true
     },
@@ -177,18 +180,29 @@ const keyboard = async (first: ViewerState, rows?: number) => {
     if (action.kind === 'toggle') draw((state = { ...state, flippedIds: flip(state.flippedIds, action.id) }))
     if (action.kind === 'full') draw((state = { ...state, fullIds: flip(state.fullIds, action.id) }))
   }
-  const { stdin, app, last } = mounted(el(Live, { feed: set => (draw = set), act }), rows)
+  const { stdin, stdout, app, last } = mounted(el(Live, { feed: set => (draw = set), act }), rows)
   await show(first)
+  const send = async (text: string) => {
+    stdin.write(text)
+    await settled()
+  }
   return {
     actions,
+    modes: stdout.modes,
+    send,
+    // Where the terminal shows this text, pressed and let go.
+    click: async (text: string) => {
+      const lines = last().split('\n')
+      const y = lines.findIndex(l => l.includes(text))
+      if (y < 0) throw new Error(`not on the screen: ${text}`)
+      const at = `${lines[y]!.indexOf(text) + 1};${y + 1}`
+      await send(`\x1b[<0;${at}M\x1b[<0;${at}m`)
+    },
     app,
     last,
     show,
     press: async (...keys: string[]) => {
-      for (const key of keys) {
-        stdin.write(key)
-        await settled()
-      }
+      for (const key of keys) await send(key)
     },
     // The row the focus bar is on.
     focused: () => last().split('\n').find(l => l.includes('▌')) ?? '',
@@ -319,6 +333,92 @@ describe('in a pane too short for the cards', () => {
     await show(STATE)
     expect(focused()).toContain('Read the missing config')
     app.unmount()
+  })
+})
+
+describe('the mouse', () => {
+  const WHEEL = { up: '\x1b[<64;5;5M', down: '\x1b[<65;5;5M' }
+
+  test('its reports are read whole, in pieces, or among keys; other buttons and releases are not', () => {
+    const events: MouseEvent[] = []
+    const read = mouseReader(event => events.push(event))
+    for (const piece of ['c\x1b[<0;3;4Mx', '\x1b', '[<0;1', '2;7M\x1b[<0;12;7m', '\x1b[<2;1;1M\x1b[A', '\x1b[<64;1;1M\x1b[<65;1;1M']) read(piece)
+    expect(events).toEqual([
+      { kind: 'press', x: 2, y: 3 },
+      { kind: 'press', x: 11, y: 6 },
+      { kind: 'wheel', direction: -1 },
+      { kind: 'wheel', direction: 1 },
+    ])
+  })
+
+  test('a click opens a row and folds it, the keyboard following', async () => {
+    const { click, focused, actions, last, app } = await keyboard(only(ID.haiku, ID.multi, ID.failed))
+    await click('Rebase on main')
+    expect(focused()).toContain('Rebase on main')
+    expect(cardOf(last(), 'Rebase on main').join('\n')).toContain('c: Copy command')
+    await click('Rebase on main')
+    expect(actions).toEqual([{ kind: 'toggle', id: ID.multi }, { kind: 'toggle', id: ID.multi }])
+    app.unmount()
+  })
+
+  test('a click on a button does what its key does, the space beside it nothing', async () => {
+    const long = { ...STATE.calls.find(c => c.id === ID.haiku)!, stdout: Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') }
+    const { click, send, actions, last, app } = await keyboard({ ...STATE, calls: [long] })
+    const y = last().split('\n').findIndex(l => l.includes('Full output')) + 1
+    await send(`\x1b[<0;60;${y}M`)
+    expect(actions).toEqual([])
+    await click('Full output')
+    await click('Copy command')
+    await click('Collapse')
+    expect(actions).toEqual([
+      { kind: 'full', id: ID.haiku },
+      { kind: 'copy', id: ID.haiku },
+      { kind: 'toggle', id: ID.haiku },
+    ])
+    app.unmount()
+  })
+
+  test("a click on a subagent's tag offers its conversation, on the way back the main one", async () => {
+    const { click, show, actions, app } = await keyboard(only(ID.haiku, ID.agent))
+    await click('⑂ Explore')
+    await show({ ...only(ID.agent), view: { agentId: 'agent_explore' } })
+    await click('Back to main')
+    expect(actions).toEqual([{ kind: 'agent', agentId: 'agent_explore' }, { kind: 'back' }])
+    app.unmount()
+  })
+
+  test('the wheel scrolls under the header, and a click lands on what is shown there', async () => {
+    const { send, click, actions, last, app } = await keyboard(only(ID.haiku, ID.multi, ID.failed), 8)
+    const top = last()
+    await send(WHEEL.down)
+    expect(last().split('\n')[1]).toBe(top.split('\n')[4]!)
+    expect(last().split('\n')[0]).toBe(top.split('\n')[0]!)
+    await send(WHEEL.up)
+    expect(last()).toBe(top)
+    await send(WHEEL.down.repeat(20))
+    await click('Read the missing config')
+    expect(actions).toEqual([{ kind: 'toggle', id: ID.failed }])
+    expect(last().split('\n')[1]).toMatch(/^╭/)
+    app.unmount()
+  })
+
+  test('a button scrolled out of view is not pressed through the header or the keys', async () => {
+    const { send, actions, app } = await keyboard({ ...STATE, flippedIds: STATE.calls.slice(1).map(c => c.id) }, 8)
+    const clicks = [1, 8].flatMap(row => [3, 6, 20, 40].map(column => `\x1b[<0;${column};${row}M`)).join('')
+    for (let n = 0; n < 12; n++) {
+      await send(clicks)
+      await send(WHEEL.down)
+    }
+    expect(actions).toEqual([])
+    app.unmount()
+  })
+
+  test('its reports are asked for while the viewer runs, and no longer once it ends', async () => {
+    const { modes, app } = await keyboard(only(ID.haiku))
+    expect(modes).toEqual([MOUSE_ON])
+    app.unmount()
+    await app.waitUntilExit()
+    expect(modes).toEqual([MOUSE_ON, MOUSE_OFF])
   })
 })
 

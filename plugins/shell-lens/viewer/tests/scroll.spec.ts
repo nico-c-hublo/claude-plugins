@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 
-import { clamp, page, reveal, stepDown, stepUp } from '../src/scroll'
+import { clamp, indexAt, page, reveal, scrollBy, stepDown, stepUp } from '../src/scroll'
 
 // A card taller than the view of 10, then three short ones.
 const VIEW = 10
@@ -28,6 +28,16 @@ test('a page keeps the selection while it shows, else takes the first header in 
   expect(page({ index: 0, offset: 0 }, SPANS, VIEW, 1)).toEqual({ index: 0, offset: 9 })
   expect(page({ index: 0, offset: 18 }, SPANS, VIEW, 1)).toEqual({ index: 0, offset: 21 })
   expect(page({ index: 3, offset: 21 }, SPANS, VIEW, -1)).toEqual({ index: 0, offset: 12 })
+})
+
+test('a few rows scroll like a page, within the content', () => {
+  expect(scrollBy({ index: 0, offset: 0 }, SPANS, VIEW, 3)).toEqual({ index: 0, offset: 3 })
+  expect(scrollBy({ index: 0, offset: 1 }, SPANS, VIEW, -3)).toEqual({ index: 0, offset: 0 })
+  expect(scrollBy({ index: 3, offset: 21 }, SPANS, VIEW, -3)).toEqual({ index: 1, offset: 18 })
+})
+
+test('a row of the content is that of one card, or of none past the last', () => {
+  expect([0, 24, 25, 29, 30, 31].map(row => indexAt(row, SPANS))).toEqual([0, 0, 1, 2, 3, -1])
 })
 
 test('reveal moves the least, and shows the start of what is taller than the view', () => {

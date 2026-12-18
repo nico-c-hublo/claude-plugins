@@ -27,6 +27,7 @@ const VIEWER_KEYS = [
   '  b           from a subagent view: offer the main conversation the same way',
   '  Esc         give the keyboard back to Claude Code',
   '  q           close the pane',
+  'A click on a row or a button presses it, the wheel scrolls; Shift+drag (Option in some terminals) selects text.',
 ]
 
 export const TERMINAL_USAGE = [
