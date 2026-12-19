@@ -366,7 +366,6 @@ test("another surface's view leaves the terminal pane as it is", TERMINAL, async
 test('inline, opening the terminal pane asks Haiku about the card it shows open', { options: { pane: 'terminal', transcript: 'inline', openAtStart: false } }, async ($, on) => {
   const { clock, world } = setUp(on)
   await start($, clock)
-  // The status line's count says whether a pane shows: none does.
   await $.tool.call({ tool: 'Bash', command: 'cd a && make && make test && make install', description: 'Build and install' })
   await clock.settle()
   const askedBefore = world.asked
@@ -419,6 +418,8 @@ test('the button opens the in-app pane, saying why, when the terminal pane does 
   expect(world.toasts.join('\n')).toMatch(/No terminal pane: Rex did not open a pane/)
 })
 
+// Ctrl+X Tab, as the engine raises it.
+const CHORD = { component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'reach-pane', origin: { kind: 'person' } } as const
 const AGENTS = [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }]
 const band = ($: Parameters<TestBody>[0], agentId?: string) =>
   $.ui.mount({
@@ -571,13 +572,13 @@ test('the keyboard reaching the hidden button above the prompt, as Ctrl+X Tab ta
   await start($, clock)
   const above = await band($)
   expect(await above.find({ type: 'Button', key: 'reach-pane' })).toBeTruthy()
-  await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'reach-pane', origin: { kind: 'person' } })
+  await $.ui.focus(CHORD)
   expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', SPLIT])
   await above.unmount()
 
   await typed($, 'close')
   const closed = await band($)
-  await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'reach-pane', origin: { kind: 'person' } })
+  await $.ui.focus(CHORD)
   expect(splits(world)).toHaveLength(2)
   expect(rexRuns(world).at(-1)![1]).toBe('split')
   await closed.unmount()
@@ -594,7 +595,7 @@ test('with an offer above the prompt, Ctrl+X Tab still goes to the terminal pane
   const offered = await band($)
   const buttons = await offered.findAll({ type: 'Button' })
   expect(buttons.map(b => b.key)).toEqual(['reach-pane', 'view-offer'])
-  await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'reach-pane', origin: { kind: 'person' } })
+  await $.ui.focus(CHORD)
   expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', SPLIT])
   await offered.unmount()
 })

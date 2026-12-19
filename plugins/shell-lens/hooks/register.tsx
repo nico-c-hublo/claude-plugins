@@ -1,7 +1,7 @@
 import { atom, memberOf, read, update } from 'claude-code'
-import type { CoreEngineInterface, Elements, EngineInterface, Register, StateDollar, UiCopyArgs, UiOpenResult } from 'claude-code'
+import type { CoreEngineInterface, Elements, EngineInterface, Register, StateDollar, UiCopyArgs, UiOpenResult, UiPane } from 'claude-code'
 
-import type { BashCall, ViewerAction, ViewerState, ViewOffer } from '../types'
+import type { BashCall, PaneSeat, ViewerAction, ViewerState, ViewOffer } from '../types'
 import {
   ARGUMENT_HINT,
   CLOSED,
@@ -11,6 +11,7 @@ import {
   notPlacedText,
   notReachedText,
   openedText,
+  PANE_BUTTON,
   settingsText,
   subcommand,
   TERMINAL_FOCUSED,
@@ -50,7 +51,7 @@ const toggled = atom({ plugin: 'shell-lens', key: 'toggled' } as const, [])
 const full = atom({ plugin: 'shell-lens', key: 'full' } as const, [])
 const tick = atom({ plugin: 'shell-lens', key: 'tick' } as const, 0)
 const summaries = atom({ plugin: 'shell-lens', key: 'summaries' } as const, '')
-const paneShown = atom({ plugin: 'shell-lens', key: 'paneShown' } as const, true)
+const paneSeat = atom({ plugin: 'shell-lens', key: 'paneSeat' } as const, 'front')
 const terminalOpen = atom({ plugin: 'shell-lens', key: 'terminalOpen' } as const, false)
 const fallbackTold = atom({ plugin: 'shell-lens', key: 'fallbackTold' } as const, false)
 const viewOffer = atom({ plugin: 'shell-lens', key: 'viewOffer' } as const, null)
@@ -115,19 +116,29 @@ const actionsFor = (
   openAgent: agentId => switchView($, agentId),
 })
 
-const refreshPaneShown = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
-  const pane = (await $.ui.panes()).find(p => p.id === PANE)
-  const isShown = terminal !== null || (pane !== undefined && pane.isPlaced && pane.isShown)
-  if ((await read($, paneShown)) !== isShown) await update($, paneShown, () => isShown)
+const seatOf = (pane: UiPane | undefined): PaneSeat => {
+  if (terminal !== null) return 'front'
+  if (pane === undefined || !pane.isPlaced) return 'closed'
+  return pane.isShown ? 'front' : 'behind'
+}
+
+const refreshPaneSeat = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
+  const seat = seatOf((await $.ui.panes()).find(p => p.id === PANE))
+  if ((await read($, paneSeat)) !== seat) await update($, paneSeat, () => seat)
 }
 
 const openInApp = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>, isFull = false): Promise<UiOpenResult> => {
-  // Opening a pane already open only retitles it: one behind another pane's tab would stay there.
-  const isBehind = (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isPlaced && !p.isShown)
-  if (isBehind) await $.ui.close({ id: PANE })
   const opened = await $.ui.open({ id: PANE, title: TITLE, ...(isFull ? { placement: 'full' as const } : {}) })
-  await refreshPaneShown($).catch(() => undefined)
+  await refreshPaneSeat($).catch(() => undefined)
   return opened
+}
+
+// Opening a pane already open only retitles it, so one behind another's tab is closed first. For a
+// press or a command alone: opened unasked, a narrow terminal would not place it again.
+const bringToFront = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>, isFull = false): Promise<UiOpenResult> => {
+  const seat = seatOf((await $.ui.panes().catch(() => [])).find(p => p.id === PANE))
+  if (seat === 'behind') await $.ui.close({ id: PANE })
+  return openInApp($, isFull)
 }
 
 const runCommand = async (
@@ -145,11 +156,11 @@ const runCommand = async (
       return settingsText(await $.config.list())
     case 'close':
       await $.ui.close({ id: PANE })
-      await refreshPaneShown($)
+      await refreshPaneSeat($)
       return CLOSED
     case 'full':
     case '':
-      return openedText(sub === 'full', await openInApp($, sub === 'full'))
+      return openedText(sub === 'full', await bringToFront($, sub === 'full'))
   }
 }
 
@@ -160,7 +171,7 @@ type Frame = { cwd: string; viewAgent: string | undefined; outputLines: number; 
 type PaneMode = 'app' | 'terminal'
 
 // What the panes need from this load of the mod.
-type Feed = {
+type PaneContext = {
   paneMode: PaneMode
   frame: () => Frame
   isWorthAsking: (call: BashCall) => boolean
@@ -197,7 +208,7 @@ const offerView = async ($: StateDollar & Pick<CoreEngineInterface, 'clock'>, ag
   await terminal?.focusClaude()
 }
 
-const actOnCall = async ($: EngineInterface, kind: 'toggle' | 'full' | 'copy', id: string, { frame, isWorthAsking, say }: Feed) => {
+const actOnCall = async ($: EngineInterface, kind: 'toggle' | 'full' | 'copy', id: string, { frame, isWorthAsking, say }: PaneContext) => {
   const list = shownCalls((await allCalls($)).calls, frame().viewAgent)
   const call = list.find(c => c.id === id)
   if (call === undefined) return
@@ -207,12 +218,12 @@ const actOnCall = async ($: EngineInterface, kind: 'toggle' | 'full' | 'copy', i
   await (kind === 'full' ? actions.toggleFull(id) : actions.toggle(call))
 }
 
-const act = async ($: EngineInterface, action: ViewerAction, feed: Feed) => {
+const act = async ($: EngineInterface, action: ViewerAction, context: PaneContext) => {
   switch (action.kind) {
     case 'toggle':
     case 'full':
     case 'copy':
-      return actOnCall($, action.kind, action.id, feed)
+      return actOnCall($, action.kind, action.id, context)
     case 'agent':
       return offerView($, action.agentId)
     case 'back':
@@ -222,23 +233,23 @@ const act = async ($: EngineInterface, action: ViewerAction, feed: Feed) => {
   }
 }
 
-// Closed by /shell-lens close, by hand or by a failure: the next /shell-lens opens it again.
+// Closed by /shell-lens close, by hand or by a failure: it is open again at the person's next ask.
 const forgetTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>, ended: TerminalPane) => {
   if (terminal !== ended) return
   terminal = null
   await update($, terminalOpen, () => false)
-  await refreshPaneShown($)
+  await refreshPaneSeat($)
 }
 
-// One opening at a time: the session's start and /shell-lens may ask together. Resolves why the
+// One opening at a time: the session's start and the person may ask together. Resolves why the
 // terminal pane did not open, or null once it is open.
 let opening: Promise<string | null> | null = null
-const openTerminal = ($: EngineInterface, feed: Feed) => {
+const openTerminal = ($: EngineInterface, context: PaneContext) => {
   if (terminal !== null) return Promise.resolve(null)
   opening ??= (async () => {
     const opened = await openTerminalPane($, {
-      snapshot: () => viewerState($, feed.frame),
-      act: action => act($, action, feed),
+      snapshot: () => viewerState($, context.frame),
+      act: action => act($, action, context),
     }).catch((error: unknown) => ({
       reason: error instanceof Error ? error.message : String(error),
     }))
@@ -250,7 +261,7 @@ const openTerminal = ($: EngineInterface, feed: Feed) => {
     await update($, terminalOpen, () => true)
     // The two panes are exclusive.
     await $.ui.close({ id: PANE }).catch(() => undefined)
-    await refreshPaneShown($).catch(() => undefined)
+    await refreshPaneSeat($).catch(() => undefined)
     return null
   })().finally(() => {
     opening = null
@@ -258,7 +269,7 @@ const openTerminal = ($: EngineInterface, feed: Feed) => {
   return opening
 }
 
-const runTerminalCommand = async ($: EngineInterface, sub: '' | 'full' | 'close', feed: Feed) => {
+const runTerminalCommand = async ($: EngineInterface, sub: '' | 'full' | 'close', context: PaneContext) => {
   if (sub === 'close') {
     // Typed while it opens: wait for the pane, to close it.
     await opening
@@ -268,17 +279,17 @@ const runTerminalCommand = async ($: EngineInterface, sub: '' | 'full' | 'close'
       await closing.close()
     }
     await $.ui.close({ id: PANE })
-    await refreshPaneShown($)
+    await refreshPaneSeat($)
     return CLOSED
   }
   const wasOpen = terminal !== null
-  const reason = await openTerminal($, feed)
+  const reason = await openTerminal($, context)
   if (reason === null) {
     if (sub === 'full') return (await terminal?.zoom()) ? TERMINAL_ZOOMED : notReachedText('zoom')
     if (!wasOpen) return TERMINAL_OPENED
     return (await terminal?.focus()) ? TERMINAL_FOCUSED : notReachedText('focus')
   }
-  return `${fallbackText(reason)}\n${openedText(sub === 'full', await openInApp($, sub === 'full'))}`
+  return `${fallbackText(reason)}\n${openedText(sub === 'full', await bringToFront($, sub === 'full'))}`
 }
 
 // Claimed in `asked` before the request goes, so two callers at once send one. Deferred: neither the
@@ -326,23 +337,26 @@ const askForTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'clock'
   for (const call of await unaskedOpen($, list, isOpenIn(list, []), isWorth)) explainCall($, call, true)
 }
 
-const openPane = async ($: EngineInterface, feed: Feed): Promise<UiOpenResult> => {
-  if (feed.paneMode === 'app') return openInApp($)
-  const reason = await openTerminal($, feed)
-  if (reason !== null) {
-    $.ui.toast(fallbackText(reason))
-    return openInApp($)
+type Opener = 'start' | 'press' | 'chord'
+
+const openPane = async ($: EngineInterface, context: PaneContext, opener: Opener): Promise<UiOpenResult> => {
+  if (context.paneMode === 'terminal') {
+    const reason = await openTerminal($, context)
+    if (reason === null) {
+      await askForTerminal($, context.frame().viewAgent, context.isWorthAskingLate)
+      return { isPlaced: true }
+    }
+    if (opener !== 'start' || !(await read($, fallbackTold))) $.ui.toast(fallbackText(reason))
+    await update($, fallbackTold, () => true)
   }
-  await askForTerminal($, feed.frame().viewAgent, feed.isWorthAskingLate)
-  return { isPlaced: true }
+  return opener === 'press' ? bringToFront($) : openInApp($)
 }
 
-// Resolves whether it answered the chord. Opened, the pane leaves the keyboard where it is.
-const reachPane = async ($: EngineInterface, feed: Feed): Promise<boolean> => {
-  if (terminal !== null) return terminal.focus()
-  const opened = await openPane($, feed)
+const focusOrOpenPane = async ($: EngineInterface, context: PaneContext): Promise<{ isDone: boolean }> => {
+  if (terminal !== null) return { isDone: await terminal.focus() }
+  const opened = await openPane($, context, 'chord')
   if (!opened.isPlaced) $.ui.toast(notPlacedText(opened.reason))
-  return true
+  return { isDone: true }
 }
 
 export const register: Register = (on, options) => {
@@ -366,7 +380,7 @@ export const register: Register = (on, options) => {
   // The transcript on screen, as the AbovePrompt site last saw it: the terminal pane follows it.
   let viewAgent: string | undefined
   let notice: ViewerState['notice'] = null
-  const feed: Feed = {
+  const context: PaneContext = {
     paneMode,
     frame: () => ({ cwd, viewAgent, outputLines, notice }),
     isWorthAsking,
@@ -383,18 +397,9 @@ export const register: Register = (on, options) => {
     const wasTerminalOpen = await read($, terminalOpen)
     if (wasTerminalOpen) await update($, terminalOpen, () => false)
     const isOpening = options.openAtStart !== false || wasTerminalOpen
-    if (isOpening && paneMode === 'app') void openInApp($).catch(() => undefined)
-    if (!isOpening) await refreshPaneShown($).catch(() => undefined)
     // `claude -p` run from a Rex pane inherits REX_BLOCK: with nobody to look, it opens nothing.
-    if (isOpening && paneMode === 'terminal' && e.isInteractive)
-      void openTerminal($, feed).then(async reason => {
-        if (reason === null) return askForTerminal($, viewAgent, isWorthAskingLate)
-        if (!(await read($, fallbackTold))) {
-          await update($, fallbackTold, () => true)
-          $.ui.toast(fallbackText(reason))
-        }
-        await openInApp($)
-      })
+    if (isOpening && (paneMode === 'app' || e.isInteractive)) void openPane($, context, 'start').catch(() => undefined)
+    if (!isOpening) await refreshPaneSeat($).catch(() => undefined)
     // A reload runs this again and drops the requests in flight: no card goes on waiting for them.
     await update($, asking, () => [])
     // Nor does an offer, whose timer the reload dropped.
@@ -405,7 +410,7 @@ export const register: Register = (on, options) => {
         const list = await sessionCalls($)
         if (!list.some(c => c.status === 'running')) return
         await update($, tick, n => n + 1)
-        await refreshPaneShown($).catch(() => undefined)
+        await refreshPaneSeat($).catch(() => undefined)
       })().catch(() => undefined)
     })
 
@@ -432,7 +437,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: COMMAND }, async ($, e) => {
     const sub = subcommand(e.args)
     const isTerminalPane = paneMode === 'terminal' && (sub === '' || sub === 'full' || sub === 'close')
-    const text = isTerminalPane ? await runTerminalCommand($, sub, feed) : await runCommand($, sub, e.args, paneMode === 'terminal' ? TERMINAL_USAGE : USAGE)
+    const text = isTerminalPane ? await runTerminalCommand($, sub, context) : await runCommand($, sub, e.args, paneMode === 'terminal' ? TERMINAL_USAGE : USAGE)
     if (isTerminalPane) await askForTerminal($, viewAgent, isWorthAskingLate).catch(() => undefined)
     return { text, isTextDisplayOnly: true as const }
   })
@@ -448,15 +453,14 @@ export const register: Register = (on, options) => {
     }
     const offer = await read($, viewOffer)
     const isTerminalOpen = await read($, terminalOpen)
-    const isShown = await read($, paneShown)
+    const seat = await read($, paneSeat)
     if (e.props.hasSurvey) return next(e)
     const { Box, Button } = $.ui.resolve(e)
-    // Ctrl+X Tab is a chord of the engine's own, which no hook on keys hears: it moves the keyboard
-    // to the first button above the prompt, this one, drawn nowhere, and ui.focus hears that. With
-    // the in-app pane in front there is none, as it would keep the chord from that pane.
-    const reachTarget = (isTerminalOpen || !isShown) && (
+    // No hook on keys hears Ctrl+X Tab. It focuses the first button above the prompt, this hidden one,
+    // which ui.focus hears. It would keep the chord from an in-app pane: none is drawn with one open.
+    const reachTarget = (isTerminalOpen || seat === 'closed') && (
       <Box display="none">
-        <Button key={REACH_PANE} plain label="Bash pane" onPress={() => reachPane($, feed)} />
+        <Button key={REACH_PANE} plain label="Bash pane" onPress={() => focusOrOpenPane($, context)} />
       </Box>
     )
     if (offer !== null && offer.agentId !== e.props.view.agentId) {
@@ -480,12 +484,12 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('ui.focus', { component: 'AbovePrompt', element: REACH_PANE }, async ($, e, next) =>
-    (await reachPane($, feed)) ? {} : next(e),
+    (await focusOrOpenPane($, context)).isDone ? {} : next(e),
   ).catch(($, e, next) => next(e))
 
   on('ui.close', { id: PANE }, async ($, e, next) => {
     const closed = await next(e)
-    await refreshPaneShown($).catch(() => undefined)
+    await refreshPaneSeat($).catch(() => undefined)
     return closed
   }).catch(($, e, next) => next(e))
 
@@ -506,7 +510,7 @@ export const register: Register = (on, options) => {
   }
 
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
-    if (e.surface !== 'terminal' || (await read($, paneShown))) return next(e)
+    if (e.surface !== 'terminal' || (await read($, paneSeat)) === 'front') return next(e)
     const running = (await sessionCalls($)).filter(c => c.status === 'running').length
     const { Box, Button } = $.ui.resolve(e)
     return (
@@ -516,8 +520,8 @@ export const register: Register = (on, options) => {
           key={OPEN_PANE}
           plain
           dimColor
-          label={running === 0 ? '▸ Bash pane' : `◐ ${running} running · Bash pane`}
-          onPress={() => openPane($, feed)}
+          label={running === 0 ? PANE_BUTTON : `◐ ${running} running · Bash pane`}
+          onPress={() => openPane($, context, 'press')}
         />
       </Box>
     )
@@ -664,11 +668,11 @@ export const register: Register = (on, options) => {
       // is then drawn as a subagent's, unnamed, and the agent's next command looks it up again.
       if (agentId) await nameAgent($, agentId).catch(() => undefined)
       await add($, call)
-      await refreshPaneShown($).catch(() => undefined)
+      await refreshPaneSeat($).catch(() => undefined)
       // compact and unfold show Haiku's summary under the row, read without opening anything, and
       // the pane's newest card is open: both ask now. Inline with the pane hidden, the summary and
       // the lines are read in an open card only, and the card asks when it is first opened.
-      if (transcriptMode !== 'inline' || (await read($, paneShown))) explainCall($, call, isWorthAsking(call))
+      if (transcriptMode !== 'inline' || (await read($, paneSeat)) === 'front') explainCall($, call, isWorthAsking(call))
     } catch {
       // The pane is a view: whatever fails here, the command still runs.
     }
@@ -690,7 +694,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     // A pane waiting for room raises nothing but this drawing once the terminal widens. A drawing
     // writes nothing: the write comes after it.
-    if (!(await read($, paneShown))) $.clock.after(0, () => void refreshPaneShown($).catch(() => undefined))
+    if ((await read($, paneSeat)) !== 'front') $.clock.after(0, () => void refreshPaneSeat($).catch(() => undefined))
     const { Box, Text, Button, Code, Link, Progress } = $.ui.resolve(e)
     const { calls: all, labels } = await allCalls($)
     const flipped = await read($, toggled)

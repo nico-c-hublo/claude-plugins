@@ -139,9 +139,9 @@ The mouse works there too: click a row to open or fold it, or a button to do wha
 
 `a` and `b`, or a click on `⑂` or **Back to main**, take you to Claude Code, where a line above the prompt offers the switch for 30 seconds: press `1` in the empty prompt, or click it. Claude Code changes its view only on a key pressed in Claude Code itself, because your next prompt then goes to that subagent.
 
-**While the pane is closed**, or waits for a wider terminal, a `▸ Bash pane` button stands at the right of the footer, under the prompt. Click it to open the pane where *Where the pane opens* says, at any width. It counts the running commands: `◐ 2 running · Bash pane`. Claude Code takes clicks in its fullscreen layout only; elsewhere, use `Ctrl+X Tab` or `/shell-lens`.
+**While the pane is closed**, waits for a wider terminal or is behind another pane's tab, a `▸ Bash pane` button stands at the right of the footer, under the prompt. Click it to open the pane where *Where the pane opens* says, at any width. It counts the running commands: `◐ 2 running · Bash pane`. Claude Code takes clicks in its fullscreen layout only; elsewhere, use `Ctrl+X Tab` or `/shell-lens`.
 
-`Ctrl+X Tab` opens the closed pane too, and leaves the keyboard in the prompt: press it again to move there. Beside the transcript, it needs the width the pane needs at session start; in a narrower terminal, a toast points to the button. While the pane is closed, the chord does not reach the buttons other mods draw above the prompt.
+`Ctrl+X Tab` opens the closed pane too, and leaves the keyboard in the prompt: press it again to move there. Beside the transcript, it needs the width the pane needs at session start: 144 columns after you closed the pane by hand. In a narrower terminal, a toast points to the button. While the pane is closed, the chord reaches neither another mod's open pane nor the buttons it draws above the prompt: click there instead.
 
 In the desktop app, the minimized pane shows the running count and the newest command with its status and time.
 

@@ -1109,8 +1109,7 @@ const CHORD = { component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'sh
 const closePane = ($: Parameters<TestBody>[0]) =>
   $.command.run({ command: 'shell-lens', args: 'close', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
 
-// setUp, with the engine's record of the pane and what was asked of it.
-const setUpPane = (on: On, result: (command: string) => object, { isPlaced = true }: { isPlaced?: boolean } = {}) => {
+const setUpWithPaneRecord = (on: On, result: (command: string) => object, { isPlaced = true }: { isPlaced?: boolean } = {}) => {
   const record = { isOpen: false, isBehind: false, asked: [] as string[], toasts: [] as string[] }
   const { clock } = setUp(on, result, undefined, () => {
     record.asked.push('open')
@@ -1138,7 +1137,7 @@ const footerLabel = async ($: Parameters<TestBody>[0]) => {
 }
 
 test('closed, the pane leaves a button in the footer, which opens it again and goes away', async ($, on) => {
-  const { clock, record } = setUpPane(on, ok)
+  const { clock, record } = setUpWithPaneRecord(on, ok)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
   expect(await footerLabel($)).toBeUndefined()
@@ -1155,7 +1154,7 @@ test('closed, the pane leaves a button in the footer, which opens it again and g
 
 test('the button counts the running commands', async ($, on) => {
   let finish = () => {}
-  const { clock } = setUpPane(on, () => new Promise(resolve => (finish = () => resolve(ok()))))
+  const { clock } = setUpWithPaneRecord(on, () => new Promise(resolve => (finish = () => resolve(ok()))))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
   await closePane($)
@@ -1169,26 +1168,45 @@ test('the button counts the running commands', async ($, on) => {
 })
 
 test('not opened at start, the pane has its button from the start', { options: { openAtStart: false } }, async ($, on) => {
-  setUpPane(on, ok)
+  setUpWithPaneRecord(on, ok)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   expect(await footerLabel($)).toBe('▸ Bash pane')
 })
 
-test("behind another pane's tab, the button closes the pane to open it in front", async ($, on) => {
-  const { clock, record } = setUpPane(on, ok)
+const startBehindATab = async ($: Parameters<TestBody>[0], on: On) => {
+  const { clock, record } = setUpWithPaneRecord(on, ok)
+  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
   record.isBehind = true
   await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
+  return { clock, record }
+}
 
+test("behind another pane's tab, the button closes the pane to open it in front", async ($, on) => {
+  const { record } = await startBehindATab($, on)
   const footer = await $.ui.mount({ ...FOOTER, surface: 'terminal' })
   await footer.press({ key: 'open-pane' })
   await footer.unmount()
   expect(record.asked).toEqual(['open', 'close', 'open'])
 })
 
+test("behind another pane's tab, the pane is open: Ctrl+X Tab is left to the engine", async ($, on) => {
+  await startBehindATab($, on)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Button', key: 'reach-pane' })).toBeUndefined()
+  await band.unmount()
+})
+
+test("a reload leaves the pane behind another's tab, never closing it", async ($, on) => {
+  const { clock, record } = await startBehindATab($, on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(record.asked).toEqual(['open', 'open'])
+})
+
 test('Ctrl+X Tab opens the closed pane, and is left to the engine with the pane in front', async ($, on) => {
-  const { clock, record } = setUpPane(on, ok)
+  const { clock, record } = setUpWithPaneRecord(on, ok)
   on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
@@ -1207,7 +1225,7 @@ test('Ctrl+X Tab opens the closed pane, and is left to the engine with the pane 
 })
 
 test('in a terminal too narrow for Ctrl+X Tab to show the pane, a toast names the button, which stays', async ($, on) => {
-  const { clock, record } = setUpPane(on, ok, { isPlaced: false })
+  const { clock, record } = setUpWithPaneRecord(on, ok, { isPlaced: false })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
