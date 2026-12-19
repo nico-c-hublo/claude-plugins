@@ -366,7 +366,6 @@ test("another surface's view leaves the terminal pane as it is", TERMINAL, async
 test('inline, opening the terminal pane asks Haiku about the card it shows open', { options: { pane: 'terminal', transcript: 'inline', openAtStart: false } }, async ($, on) => {
   const { clock, world } = setUp(on)
   await start($, clock)
-  // The status line's count says whether a pane shows: none does.
   await $.tool.call({ tool: 'Bash', command: 'cd a && make && make test && make install', description: 'Build and install' })
   await clock.settle()
   const askedBefore = world.asked
@@ -386,31 +385,41 @@ test('why the terminal pane did not open is said once a session, not again at a 
   expect(world.appPanes).toEqual(['shell-lens', 'shell-lens'])
 })
 
-test('the status line counts running commands only once the terminal pane is closed by hand', TERMINAL, async ($, on) => {
-  let finish: () => void = () => undefined
-  const { clock, world } = setUp(on, { running: new Promise(done => (finish = done)) })
-  const texts: (string | null)[] = []
-  on('ui.render', { component: 'StatusLine' }, (_, e, next) => {
-    texts.push((e.props as { text: string | null }).text)
-    return next(e)
-  })
-  const statusLine = async () => {
-    const props = { text: 'main', isManaged: false, isWorking: true, maxRows: 5, columns: 100 }
-    await (await $.ui.mount({ plugin: 'shell-lens', surface: 'terminal', component: 'StatusLine', requestId: 'status', props })).unmount()
-    return texts.at(-1)
-  }
+const footer = ($: Parameters<TestBody>[0]) =>
+  $.ui.mount({ plugin: 'shell-lens', surface: 'terminal', component: 'SessionMode', requestId: 'session-mode', props: { modes: [] } })
+
+test('once the terminal pane is closed by hand, the footer has a button that opens another', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
   await start($, clock)
-  const ran = $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
-  await clock.settle()
-  expect(await statusLine()).toBe('main')
+  const open = await footer($)
+  expect(await open.find({ type: 'Button', key: 'open-pane' })).toBeUndefined()
+  await open.unmount()
 
   world.endBridge()
   await clock.settle()
-  expect(await statusLine()).toBe('main\n◐ 1 running')
-  finish()
-  await ran
+  const closed = await footer($)
+  expect(await closed.find({ type: 'Button', key: 'open-pane' })).toMatchObject({ props: { label: '▸ Bash pane' } })
+  await closed.press({ key: 'open-pane' })
+  await closed.unmount()
+  expect(splits(world)).toHaveLength(2)
+  expect(world.appPanes).toEqual([])
 })
 
+test('the button opens the in-app pane, saying why, when the terminal pane does not open', { options: { pane: 'terminal', openAtStart: false } }, async ($, on) => {
+  const { clock, world } = setUp(on, { split: () => fail('no such block') })
+  on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+  await start($, clock)
+  const closed = await footer($)
+  await closed.press({ key: 'open-pane' })
+  await closed.unmount()
+
+  expect(world.appPanes).toEqual(['shell-lens'])
+  expect(world.toasts.join('\n')).toMatch(/No terminal pane: Rex did not open a pane/)
+})
+
+// Ctrl+X Tab, as the engine raises it.
+const CHORD = { component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'reach-pane', origin: { kind: 'person' } } as const
 const AGENTS = [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }]
 const band = ($: Parameters<TestBody>[0], agentId?: string) =>
   $.ui.mount({
@@ -558,18 +567,20 @@ test("/shell-lens help lists the viewer's keys", TERMINAL, async ($, on) => {
   expect(await typed($, 'nope')).toMatch(/Unknown argument: nope[\s\S]*q +close the pane/)
 })
 
-test('the keyboard reaching the hidden button above the prompt, as Ctrl+X Tab takes it there, goes to the terminal pane', TERMINAL, async ($, on) => {
+test('the keyboard reaching the hidden button above the prompt, as Ctrl+X Tab takes it there, goes to the terminal pane, or opens it once closed', TERMINAL, async ($, on) => {
   const { clock, world } = setUp(on)
   await start($, clock)
   const above = await band($)
-  expect(await above.find({ type: 'Button', key: 'focus-terminal' })).toBeTruthy()
-  await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'focus-terminal', origin: { kind: 'person' } })
+  expect(await above.find({ type: 'Button', key: 'reach-pane' })).toBeTruthy()
+  await $.ui.focus(CHORD)
   expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', SPLIT])
   await above.unmount()
 
   await typed($, 'close')
   const closed = await band($)
-  expect(await closed.find({ type: 'Button', key: 'focus-terminal' })).toBeUndefined()
+  await $.ui.focus(CHORD)
+  expect(splits(world)).toHaveLength(2)
+  expect(rexRuns(world).at(-1)![1]).toBe('split')
   await closed.unmount()
 })
 
@@ -583,8 +594,8 @@ test('with an offer above the prompt, Ctrl+X Tab still goes to the terminal pane
 
   const offered = await band($)
   const buttons = await offered.findAll({ type: 'Button' })
-  expect(buttons.map(b => b.key)).toEqual(['focus-terminal', 'view-offer'])
-  await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'focus-terminal', origin: { kind: 'person' } })
+  expect(buttons.map(b => b.key)).toEqual(['reach-pane', 'view-offer'])
+  await $.ui.focus(CHORD)
   expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', SPLIT])
   await offered.unmount()
 })

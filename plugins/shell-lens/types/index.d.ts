@@ -59,6 +59,10 @@ export type ViewerAction =
 // the main conversation.
 export type ViewOffer = { id: number; agentId?: string; label: string }
 
+// Where the pane stands: in front, behind another pane's tab, or closed, as one waiting for a wider
+// terminal is. The terminal pane is in front while it is open.
+export type PaneSeat = 'front' | 'behind' | 'closed'
+
 declare module 'claude-code' {
   interface PluginState {
     'shell-lens': {
@@ -74,8 +78,7 @@ declare module 'claude-code' {
       // The history kept with the conversation (lasts: 'transcript'), so a resume or a fork shows
       // it again: the last calls, their output cut short, and the labels of their agents.
       saved: Shaped<{ calls: BashCall[]; agents: AgentLabels }>
-      // Whether the pane is drawn and in front; the status line counts running commands otherwise.
-      paneShown: boolean
+      paneSeat: PaneSeat
       // Whether the terminal pane is open: a reload ends it, and opens it again.
       terminalOpen: boolean
       // Whether the person was told why the terminal pane did not open: once a session, reloads included.
