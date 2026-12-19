@@ -35,7 +35,7 @@ export const TERMINAL_USAGE = [
   "/shell-lens full       zoom it to the multiplexer's whole window; Esc puts it back",
   '/shell-lens close      close it',
   '/shell-lens settings   its options, and the line that changes each',
-  'Ctrl+X Tab moves the keyboard to the pane too.',
+  'Ctrl+X Tab moves the keyboard to the pane too, or opens it once closed, as a click on ▸ Bash pane in the footer does.',
   ...VIEWER_KEYS,
 ].join('\n')
 
@@ -45,6 +45,7 @@ export const USAGE = [
   '/shell-lens close      close it',
   '/shell-lens settings   its options, and the line that changes each',
   `Ctrl+X Tab moves the keyboard to the pane: ${KEYS} Esc gives the keyboard back.`,
+  'Once the pane is closed, Ctrl+X Tab or a click on ▸ Bash pane in the footer opens it.',
 ].join('\n')
 
 export const unknownText = (args: string, usage: string) => `Unknown argument: ${args.trim()}\n${usage}`
@@ -56,7 +57,10 @@ export const openedText = (isFull: boolean, opened: UiOpenResult) => {
     : `Bash pane opened. Ctrl+X Tab moves the keyboard to it: ${KEYS} /shell-lens help lists the other commands, /shell-lens settings the options.`
 }
 
-export const CLOSED = 'Bash pane closed. /shell-lens opens it again.'
+export const CLOSED = 'Bash pane closed. Ctrl+X Tab, ▸ Bash pane in the footer or /shell-lens opens it again.'
+
+// A toast is cut short: what to do comes before why.
+export const notPlacedText = (reason: string) => `Click ▸ Bash pane in the footer, or type /shell-lens, to show the Bash pane: ${reason}`
 
 const TERMINAL_HINT = 'Ctrl+X Tab moves the keyboard to it, /shell-lens help lists its keys.'
 export const TERMINAL_OPENED = `Bash pane opened in a terminal pane beside this one. ${TERMINAL_HINT}`

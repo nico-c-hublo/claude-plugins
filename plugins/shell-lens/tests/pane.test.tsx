@@ -1,5 +1,5 @@
 import { expect, mock, test, type TestBody } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { On, UiOpenResult } from 'claude-code'
 
 // The pane, against an engine that runs each Bash call by answering a canned result.
 
@@ -21,7 +21,12 @@ const PANE = {
 declare const setTimeout: (run: () => void, ms: number) => unknown
 
 // Haiku's reply, when a test gives one (a promise to hold it back); otherwise the model never answers.
-const setUp = (on: On, result: (command: string) => object, reply?: string | (() => Promise<string>)) => {
+const setUp = (
+  on: On,
+  result: (command: string) => object,
+  reply?: string | (() => Promise<string>),
+  open: () => UiOpenResult = () => ({ isPlaced: true }),
+) => {
   const clock = mock.clock(on, { now: 1_000 })
   const asked: string[] = []
   const ids: string[] = []
@@ -31,7 +36,7 @@ const setUp = (on: On, result: (command: string) => object, reply?: string | (()
   on('command.register', () => ({ value: { command: 'shell-lens' } }))
   on('ui.open', (_, e) => {
     placements.push((e as { placement?: string }).placement)
-    return { value: { isPlaced: true } }
+    return { value: open() }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('agent.list', () => {
@@ -999,7 +1004,7 @@ test('/shell-lens close closes the pane; help and an unknown argument print the 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   placements.length = 0
 
-  expect((await runShellLens($, 'close')).text).toBe('Bash pane closed. /shell-lens opens it again.')
+  expect((await runShellLens($, 'close')).text).toBe('Bash pane closed. Ctrl+X Tab, ▸ Bash pane in the footer or /shell-lens opens it again.')
   expect(closed).toEqual(['shell-lens'])
 
   const help = await runShellLens($, 'help')
@@ -1091,47 +1096,126 @@ test('minimized on the desktop app, the pane shows the running count and the new
   await done.unmount()
 })
 
-// The status line under the prompt, as the terminal asks for it.
-const STATUS = { plugin: 'shell-lens', component: 'StatusLine', requestId: 'status', props: { text: 'main · 42%', isManaged: false, isWorking: true, maxRows: 5, columns: 100 } } as const
+// The right end of the footer under the prompt, and the band above it, as the terminal asks for them.
+const FOOTER = { plugin: 'shell-lens', component: 'SessionMode', requestId: 'session-mode', props: { modes: ['focus'] } } as const
+const BAND = {
+  plugin: 'shell-lens',
+  component: 'AbovePrompt',
+  requestId: 'above-prompt',
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+} as const
+const CHORD = { component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'reach-pane', origin: { kind: 'person' } } as const
 
-for (const [shown, expected] of [
-  [false, 'main · 42%\n◐ 1 running'],
-  [true, 'main · 42%'],
-] as const) {
-  test(`with a command running and the pane ${shown ? 'shown' : 'closed'}, the status line ${shown ? 'is left alone' : 'counts it'}`, async ($, on) => {
-    let finish = () => {}
-    const { clock } = setUp(on, () => new Promise(resolve => (finish = () => resolve(ok()))))
-    on('ui.panes', () => ({ value: (shown ? [{ id: 'shell-lens', title: 'Bash', isShown: true, isFocused: false, isPlaced: true }] : []) as never }))
-    const texts: (string | null)[] = []
-    on('ui.render', { component: 'StatusLine' }, (_, e, next) => {
-      texts.push((e.props as { text: string | null }).text)
-      return next(e)
-    })
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const running = $.tool.call({ tool: 'Bash', command: 'sleep 5', description: 'Wait' })
-    await clock.settle()
+const closePane = ($: Parameters<TestBody>[0]) =>
+  $.command.run({ command: 'shell-lens', args: 'close', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
 
-    const ui = await $.ui.mount({ ...STATUS, surface: 'terminal' })
-    expect(texts.at(-1)).toBe(expected)
-    await ui.unmount()
-    finish()
-    await running
+// setUp, with the engine's record of the pane and what was asked of it.
+const setUpPane = (on: On, result: (command: string) => object, { isPlaced = true }: { isPlaced?: boolean } = {}) => {
+  const record = { isOpen: false, isBehind: false, asked: [] as string[], toasts: [] as string[] }
+  const { clock } = setUp(on, result, undefined, () => {
+    record.asked.push('open')
+    record.isOpen = true
+    return isPlaced ? { isPlaced } : { isPlaced, reason: 'unasked below 110 columns' }
   })
+  on('ui.close', () => {
+    record.asked.push('close')
+    record.isOpen = record.isBehind = false
+    return { value: undefined }
+  })
+  on('ui.panes', () => ({
+    value: record.isOpen ? [{ id: 'shell-lens', title: 'Bash', isShown: isPlaced && !record.isBehind, isFocused: false, isPlaced }] : [],
+  }))
+  on('ui.toast', (_, e) => (record.toasts.push(String((e as { text?: unknown }).text ?? e)), { value: undefined }))
+  on('ui.render', { component: 'SessionMode' }, (_, e) => ({ type: 'Text', props: {}, children: [(e.props as { modes: string[] }).modes.join(' & ')] }) as never)
+  return { clock, record }
 }
 
-test('with no command running, the status line is left alone', async ($, on) => {
-  setUp(on, ok)
-  on('ui.panes', () => ({ value: [] as never }))
-  const texts: (string | null)[] = []
-  on('ui.render', { component: 'StatusLine' }, (_, e, next) => {
-    texts.push((e.props as { text: string | null }).text)
-    return next(e)
-  })
+const footerLabel = async ($: Parameters<TestBody>[0]) => {
+  const footer = await $.ui.mount({ ...FOOTER, surface: 'terminal' })
+  const button = await footer.find({ type: 'Button', key: 'open-pane' })
+  await footer.unmount()
+  return (button?.props as { label?: string } | undefined)?.label
+}
+
+test('closed, the pane leaves a button in the footer, which opens it again and goes away', async ($, on) => {
+  const { clock, record } = setUpPane(on, ok)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(await footerLabel($)).toBeUndefined()
+
+  await closePane($)
+  const footer = await $.ui.mount({ ...FOOTER, surface: 'terminal' })
+  expect(await footer.find({ type: 'Text', text: /^focus$/ })).toBeTruthy()
+  expect(await footer.find({ type: 'Button', key: 'open-pane' })).toMatchObject({ props: { label: '▸ Bash pane' } })
+  await footer.press({ key: 'open-pane' })
+  await footer.unmount()
+  expect(record.asked).toEqual(['open', 'close', 'open'])
+  expect(await footerLabel($)).toBeUndefined()
+})
+
+test('the button counts the running commands', async ($, on) => {
+  let finish = () => {}
+  const { clock } = setUpPane(on, () => new Promise(resolve => (finish = () => resolve(ok()))))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  await closePane($)
+  const running = $.tool.call({ tool: 'Bash', command: 'sleep 5', description: 'Wait' })
+  await clock.settle()
+  expect(await footerLabel($)).toBe('◐ 1 running · Bash pane')
+
+  finish()
+  await running
+  expect(await footerLabel($)).toBe('▸ Bash pane')
+})
+
+test('not opened at start, the pane has its button from the start', { options: { openAtStart: false } }, async ($, on) => {
+  setUpPane(on, ok)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(await footerLabel($)).toBe('▸ Bash pane')
+})
+
+test("behind another pane's tab, the button closes the pane to open it in front", async ($, on) => {
+  const { clock, record } = setUpPane(on, ok)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  record.isBehind = true
   await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List files' })
-  const ui = await $.ui.mount({ ...STATUS, surface: 'terminal' })
-  expect(texts.at(-1)).toBe('main · 42%')
-  await ui.unmount()
+
+  const footer = await $.ui.mount({ ...FOOTER, surface: 'terminal' })
+  await footer.press({ key: 'open-pane' })
+  await footer.unmount()
+  expect(record.asked).toEqual(['open', 'close', 'open'])
+})
+
+test('Ctrl+X Tab opens the closed pane, and is left to the engine with the pane in front', async ($, on) => {
+  const { clock, record } = setUpPane(on, ok)
+  on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  await closePane($)
+
+  const closed = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await closed.find({ type: 'Button', key: 'reach-pane' })).toBeTruthy()
+  await $.ui.focus(CHORD)
+  await closed.unmount()
+  expect(record.asked).toEqual(['open', 'close', 'open'])
+  expect(record.toasts).toEqual([])
+
+  const opened = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await opened.find({ type: 'Button', key: 'reach-pane' })).toBeUndefined()
+  await opened.unmount()
+})
+
+test('in a terminal too narrow for Ctrl+X Tab to show the pane, a toast names the button, which stays', async ($, on) => {
+  const { clock, record } = setUpPane(on, ok, { isPlaced: false })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await $.ui.focus(CHORD)
+  await band.unmount()
+
+  expect(record.toasts).toEqual(['Click ▸ Bash pane in the footer, or type /shell-lens, to show the Bash pane: unasked below 110 columns'])
+  expect(await footerLabel($)).toBe('▸ Bash pane')
 })
 
 // The history kept with the conversation.

@@ -74,7 +74,7 @@ declare module 'claude-code' {
       // The history kept with the conversation (lasts: 'transcript'), so a resume or a fork shows
       // it again: the last calls, their output cut short, and the labels of their agents.
       saved: Shaped<{ calls: BashCall[]; agents: AgentLabels }>
-      // Whether the pane is drawn and in front; the status line counts running commands otherwise.
+      // Whether the pane is drawn and in front; the footer's button opens it otherwise.
       paneShown: boolean
       // Whether the terminal pane is open: a reload ends it, and opens it again.
       terminalOpen: boolean

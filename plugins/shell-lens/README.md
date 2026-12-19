@@ -96,7 +96,8 @@ Shell blocks in Claude's replies (`bash`, `sh`, `zsh`, `shell`, `console`, `fish
 | `/shell-lens close` | Closes it. |
 | `/shell-lens settings` | Lists its options, each with the `/config` line that changes it. |
 | `/shell-lens help` | Lists these commands and the keys, those of the terminal pane when you use it. |
-| `Ctrl+X Tab` | Moves the keyboard to the pane (see below). |
+| `Ctrl+X Tab` | Moves the keyboard to the pane (see below), or opens it once closed. |
+| `▸ Bash pane`, in the footer | Click it to open the pane. It shows only while the pane is closed. |
 
 What `/shell-lens` prints is for you alone: none of it goes to Claude.
 
@@ -113,11 +114,11 @@ What `/shell-lens` prints is for you alone: none of it goes to Claude.
 
 **When the pane opens**
 
-- At session start, in a terminal at least 144 columns wide, or 110 if you opened it with `/shell-lens` before and have not closed it since. In a narrower terminal it waits until the terminal widens or you open it.
+- At session start, in a terminal at least 144 columns wide, or 110 if you opened it before, with `/shell-lens` or the footer's button, and have not closed it since. In a narrower terminal it waits until the terminal widens or you open it.
 - `/shell-lens` opens it at any width: docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise.
 - Over the whole window (`full`), explanations are always beside their line and output lines wrap instead of being cut.
 
-**In a terminal pane**: with the option *Where the pane opens* set to `terminal`, and Claude Code running in [Rex](https://www.superlogical.com/rex/docs), the pane opens in a Rex pane of its own, right of Claude Code's and 35% of the width, without taking the keyboard, instead of beside the transcript. Commands show there as they start, with their output when they end and Haiku's lines when they arrive. It closes with Claude Code, a crash included, with `/shell-lens close`, or by hand; `/shell-lens` opens it again. `/clear` and `/resume` keep it, and a reload of the plugin opens it again. A `claude -p` run opens none. It is drawn by `viewer/viewer.js`, run by `bun` or `node` 22 or newer, looked for on the `PATH`, then where bun, mise, Volta and asdf install them. Outside Rex, with neither runtime, or when the terminal pane does not start, the pane opens in Claude Code, with a note saying why.
+**In a terminal pane**: with the option *Where the pane opens* set to `terminal`, and Claude Code running in [Rex](https://www.superlogical.com/rex/docs), the pane opens in a Rex pane of its own, right of Claude Code's and 35% of the width, without taking the keyboard, instead of beside the transcript. Commands show there as they start, with their output when they end and Haiku's lines when they arrive. It closes with Claude Code, a crash included, with `/shell-lens close`, or by hand; `/shell-lens`, `Ctrl+X Tab` or the footer's button opens it again. `/clear` and `/resume` keep it, and a reload of the plugin opens it again. A `claude -p` run opens none. It is drawn by `viewer/viewer.js`, run by `bun` or `node` 22 or newer, looked for on the `PATH`, then where bun, mise, Volta and asdf install them. Outside Rex, with neither runtime, or when the terminal pane does not start, the pane opens in Claude Code, with a note saying why.
 
 `/shell-lens` moves the keyboard to the terminal pane when it is open, and so does `Ctrl+X Tab`. `/shell-lens full` zooms it to Rex's whole window. A bar marks the row the keyboard is on; the keys act on it, and its buttons show theirs.
 
@@ -132,13 +133,17 @@ What `/shell-lens` prints is for you alone: none of it goes to Claude.
 | `a` | On a subagent's row (`⑂`): offer its conversation in Claude Code |
 | `b` | From a subagent's view: offer the main conversation |
 | `Esc` | Give the keyboard back to Claude Code, out of the zoom as well |
-| `q` | Close the pane, until the next `/shell-lens` |
+| `q` | Close the pane, until you open it again |
 
 The mouse works there too: click a row to open or fold it, or a button to do what its key does, and scroll with the wheel. Because the viewer takes the mouse, a plain drag no longer selects text: hold `Shift` while you drag (`Option` in some terminals, such as iTerm2).
 
 `a` and `b`, or a click on `⑂` or **Back to main**, take you to Claude Code, where a line above the prompt offers the switch for 30 seconds: press `1` in the empty prompt, or click it. Claude Code changes its view only on a key pressed in Claude Code itself, because your next prompt then goes to that subagent.
 
-**While the pane is closed**, the status line under the prompt counts running commands: `◐ 2 running`. In the desktop app, the minimized pane shows the running count and the newest command with its status and time.
+**While the pane is closed**, or waits for a wider terminal, a `▸ Bash pane` button stands at the right of the footer, under the prompt. Click it to open the pane where *Where the pane opens* says, at any width. It counts the running commands: `◐ 2 running · Bash pane`. Claude Code takes clicks in its fullscreen layout only; elsewhere, use `Ctrl+X Tab` or `/shell-lens`.
+
+`Ctrl+X Tab` opens the closed pane too, and leaves the keyboard in the prompt: press it again to move there. Beside the transcript, it needs the width the pane needs at session start; in a narrower terminal, a toast points to the button. While the pane is closed, the chord does not reach the buttons other mods draw above the prompt.
+
+In the desktop app, the minimized pane shows the running count and the newest command with its status and time.
 
 ## Options
 
