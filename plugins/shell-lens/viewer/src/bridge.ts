@@ -15,11 +15,13 @@ export const ACTION = 'action '
 // bridge has used, as closing a socket removes whatever file stands at its path by then.
 export const privateSocketPath = () => join(mkdtempSync(join(tmpdir(), 'shell-lens-')), 'bridge.sock')
 
-// The mod's end of the terminal pane: each line on its input is a whole state, relayed to the
+// The mod's end of the terminal pane: each line on its input is a whole state, relayed to each
 // viewer, and the last one again to a viewer that connects late. It ends with its input (Claude Code
-// ended, a crash included), which ends the viewer, or once its viewer left (the pane was closed).
+// ended, a crash included), which ends the viewers, or once the pane's viewer left (the pane was
+// closed). The first to connect is the pane's: a large view comes and goes beside it.
 export const bridge = (path: string, input: NodeJS.ReadableStream, output: NodeJS.WritableStream) => {
   const viewers = new Set<Socket>()
+  let pane: Socket | null = null
   let latest: string | null = null
   let isEnded = false
   let ended: () => void = () => undefined
@@ -42,6 +44,7 @@ export const bridge = (path: string, input: NodeJS.ReadableStream, output: NodeJ
 
   const server = createServer(viewer => {
     viewers.add(viewer)
+    pane ??= viewer
     viewer.setEncoding('utf8')
     viewer.on(
       'data',
@@ -49,7 +52,7 @@ export const bridge = (path: string, input: NodeJS.ReadableStream, output: NodeJ
     )
     viewer.on('close', () => {
       viewers.delete(viewer)
-      if (viewers.size === 0) end()
+      if (viewer === pane) end()
     })
     viewer.on('error', () => viewer.destroy())
     if (latest !== null) viewer.write(latest)

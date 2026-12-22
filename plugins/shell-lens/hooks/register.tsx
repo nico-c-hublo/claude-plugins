@@ -220,11 +220,16 @@ const offerView = async ($: StateDollar & Pick<CoreEngineInterface, 'clock'>, ag
   await terminal?.focusClaude()
 }
 
-const actOnCall = async ($: EngineInterface, kind: 'toggle' | 'full' | 'copy', id: string, { frame, isWorthAsking, say }: PaneContext) => {
+const actOnCall = async ($: EngineInterface, kind: 'toggle' | 'full' | 'copy' | 'expand', id: string, { frame, isWorthAsking, say }: PaneContext) => {
   const list = shownCalls((await allCalls($)).calls, frame().viewAgent)
   const call = list.find(c => c.id === id)
   if (call === undefined) return
   if (kind === 'copy') return say(await copyCommand($, call, 'terminal'))
+  if (kind === 'expand') {
+    explainCall($, call, isWorthAsking(call))
+    if ((await terminal?.expand(id)) !== true) say('The large view did not open.')
+    return
+  }
   const isOpen = isOpenIn(list, await read($, toggled))
   const actions = actionsFor($, 'terminal', flipped => update($, toggled, flip(flipped)), isOpen, isWorthAsking)
   await (kind === 'full' ? actions.toggleFull(id) : actions.toggle(call))
@@ -235,6 +240,7 @@ const act = async ($: EngineInterface, action: ViewerAction, context: PaneContex
     case 'toggle':
     case 'full':
     case 'copy':
+    case 'expand':
       return actOnCall($, action.kind, action.id, context)
     case 'agent':
       return offerView($, action.agentId)

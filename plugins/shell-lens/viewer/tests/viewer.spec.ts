@@ -1,10 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
-import { PassThrough } from 'node:stream'
-import { render, renderToString } from 'ink'
-import { createElement as el, type ReactElement } from 'react'
+import { renderToString } from 'ink'
+import { createElement as el } from 'react'
 
 import type { ViewerAction } from '../../types'
 import { App, Live } from '../src/app'
@@ -12,9 +10,9 @@ import { highlight } from '../src/highlight'
 import { MOUSE_OFF, MOUSE_ON, mouseReader, type MouseEvent } from '../src/mouse'
 import { screen, withDefaults, type ViewerState } from '../src/view'
 import fixture from './fixture.json'
+import { ESCAPES, KEY, mounted } from './mounted'
 
 const STATE = withDefaults(fixture as Partial<ViewerState>)
-const ESCAPES = /\x1b\[[0-9;]*m|\x1b\]8;;[^\x07]*\x07/g
 const ID = { haiku: 'toolu_haiku', running: 'toolu_running', multi: 'toolu_multi', failed: 'toolu_failed', agent: 'toolu_agent', delete: 'toolu_delete' }
 
 const raw = (state: ViewerState, columns: number, open: 'newest' | 'all' = 'newest') => {
@@ -110,26 +108,8 @@ test('shell is coloured by token: keywords, built-ins, strings, variables, comme
   ])
 })
 
-// The app in a terminal of 100 by 60 that keeps each frame it is sent.
+// The app in a terminal of 100 by 60.
 const live = (state: ViewerState) => mounted(el(App, { state, act: () => undefined }))
-const mounted = (node: ReactElement, rows = 60) => {
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
-  const stdout = Object.assign(new EventEmitter(), {
-    columns: 100,
-    rows,
-    isTTY: true,
-    frames: [] as string[],
-    modes: [] as string[],
-    write(text: string, onWritten?: () => void) {
-      if (text === MOUSE_ON || text === MOUSE_OFF) this.modes.push(text)
-      else this.frames.push(text)
-      onWritten?.()
-      return true
-    },
-  })
-  const app = render(node, { stdin: stdin as never, stdout: stdout as never, debug: true, interactive: true, patchConsole: false })
-  return { stdin, stdout, app, last: () => stdout.frames.at(-1)!.replace(ESCAPES, '') }
-}
 
 test('resizing the terminal redraws at the new width', async () => {
   const { stdout, app, last } = live(only(ID.multi))
@@ -161,7 +141,6 @@ test('a live viewer waits for the first state, then draws each one it gets', asy
   app.unmount()
 })
 
-const KEY = { up: '\x1b[A', down: '\x1b[B', pageUp: '\x1b[5~', pageDown: '\x1b[6~', enter: '\r', escape: '\x1b' }
 const ESCAPE_FLUSH_MS = 60
 
 // The viewer with a keyboard, its mod answering folds and full outputs as hooks/register.tsx does.

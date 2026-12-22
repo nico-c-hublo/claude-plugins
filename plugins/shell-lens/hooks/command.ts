@@ -22,6 +22,7 @@ const VIEWER_KEYS = [
   '  PgUp PgDn   scroll by a page',
   '  Enter       open or fold the row',
   '  c           copy the command',
+  '  e           show the command large, over the window (Rex); q or Esc closes it',
   '  o           show the full output and heredocs of the open card, or fold them again',
   '  x           collapse the open card',
   "  a           on a subagent's row: offer its conversation in Claude Code, where 1 opens it",

@@ -68,6 +68,8 @@ export type CardContext = {
     toggleFull: (id: string) => unknown
     copy: (call: BashCall) => unknown
     openAgent: (agentId: string) => unknown
+    // Shows the command large; absent where nothing can.
+    expand?: (call: BashCall) => unknown
   }
 }
 
@@ -139,7 +141,7 @@ const spans = ({ Text, Link }: CardElements, isFullWindow: boolean, cwd: string)
     </Text>
   )
 
-const separatorTitle = (Text: CardElements['Text'], { title }: Separator) => (
+export const separatorTitle = (Text: CardElements['Text'], { title }: Separator) => (
   <Text bold color="suggestion">
     {title === '' ? '───' : `── ${title} ──`}
   </Text>
@@ -183,7 +185,7 @@ const explanation = (Text: CardElements['Text'], s: Step, lead = '', ai?: string
   return [what, ...(more ? [<Text dimColor>{more}</Text>] : [])]
 }
 
-const nestedRows = (els: CardElements, items: Step[], pad: number): RenderChildren[] => {
+export const nestedRows = (els: CardElements, items: Step[], pad: number): RenderChildren[] => {
   const { Box, Text } = els
   return items.flatMap(s => [
     <Box flexDirection="column" paddingLeft={pad}>
@@ -317,7 +319,7 @@ const annotated = (
   return { out, isFolded }
 }
 
-const haikuLinesApart = (Text: CardElements['Text'], command: string, ai: Record<number, string>) => {
+export const haikuLinesApart = (Text: CardElements['Text'], command: string, ai: Record<number, string>) => {
   const code = pretty(command).split('\n')
   return Object.keys(ai)
     .map(Number)
@@ -425,7 +427,15 @@ const header = (call: BashCall, { els, facts, person, actions }: CardContext) =>
 
 const separatorsIn = (items: Step[]): Separator[] => [...separatorsOf(items).filter(s => s !== null), ...items.flatMap(s => separatorsIn(s.nested))]
 
-const output = (call: BashCall, { els, layout, facts, person }: CardContext): { rows: RenderChildren[]; isLong: boolean } => {
+// What drawing a command's output takes of a card's context, so the large view can draw it too.
+export type OutputContext = {
+  els: CardElements
+  layout: Pick<CardContext['layout'], 'isFullWindow' | 'outputLines'>
+  facts: Pick<CardContext['facts'], 'analysis' | 'cwd'>
+  person: Pick<CardContext['person'], 'fullIds'>
+}
+
+export const output = (call: BashCall, { els, layout, facts, person }: OutputContext): { rows: RenderChildren[]; isLong: boolean } => {
   const { Box, Text, Progress } = els
   const { outputLines } = layout
   if (call.status === 'running')
@@ -541,6 +551,7 @@ export const card = (call: BashCall, ctx: CardContext) => {
       {(said.isLong || (laid ?? written).isFolded) && moreButton(call, ctx, said.isLong)}
       <Box gap={2} marginTop={1}>
         <Button key={`copy-${call.id}`} label="Copy command" variant="primary" {...person.keys(call, 'c')} onPress={() => actions.copy(call)} />
+        {actions.expand !== undefined && <Button key={`expand-${call.id}`} label="Expand" dimColor {...person.keys(call, 'e')} onPress={() => actions.expand?.(call)} />}
         <Button key={`fold-${call.id}`} label="Collapse" dimColor {...person.keys(call, 'x')} onPress={() => actions.toggle(call)} />
       </Box>
     </Box>

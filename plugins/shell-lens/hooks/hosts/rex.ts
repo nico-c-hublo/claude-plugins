@@ -4,6 +4,9 @@ const RATIO = '35'
 const NOT_FOUND = 3
 // Ctrl+X Tab and /shell-lens wait for a lookup: one is given up soon.
 const LOOKUP_MS = 2_000
+// x, y, width and height as shares of the window: the lower rows stay clear, where Claude Code asks
+// for permissions.
+const LARGE_VIEW = [0.02, 0.02, 0.96, 0.82]
 
 // REX_BLOCK names the Rex pane Claude Code runs in; anything nested in a Rex pane inherits it, so
 // Rex is the last multiplexer asked.
@@ -13,6 +16,20 @@ export async function rex($: $): Promise<Host | null> {
   const isDone = async (argv: string[]) => {
     const ran = await $.process.run(['rex', ...argv]).catch(() => null)
     return ran !== null && ran.exitCode === 0
+  }
+
+  // Where Claude Code's pane is now: it may have been moved since the session started.
+  const whereabouts = async () => {
+    const ran = await $.process.run(['rex', 'block', 'inspect', block, '--json'], { timeoutMs: LOOKUP_MS }).catch(() => null)
+    if (ran === null || ran.exitCode !== 0) return null
+    try {
+      const found = JSON.parse(ran.stdout) as { session_id?: unknown; block?: { window_id?: unknown } }
+      const session = found.session_id
+      const window = found.block?.window_id
+      return typeof session === 'string' && typeof window === 'string' ? { session, window } : null
+    } catch {
+      return null
+    }
   }
 
   return {
@@ -52,5 +69,18 @@ export async function rex($: $): Promise<Host | null> {
     focus: paneId => isDone(['focus', paneId]),
     zoom: paneId => isDone(['zoom', paneId, '--on']),
     focusClaude: () => isDone(['focus', block]),
+
+    // A floating pane over the window's tiled ones, gone with its program as --shell=none runs it.
+    expand: async (argv, cwd) => {
+      const at = await whereabouts()
+      if (at === null) return false
+      const layer = {
+        window_id: at.window,
+        bounds: LARGE_VIEW,
+        focus: true,
+        layout: { block: { flavor: 'com.superlogical.terminal.shell', label: 'shell-lens-large', options: { shell: 'none', cwd, command: argv } } },
+      }
+      return isDone(['api', 'call', '-s', at.session, 'session.new_layer', JSON.stringify(layer)])
+    },
   }
 }

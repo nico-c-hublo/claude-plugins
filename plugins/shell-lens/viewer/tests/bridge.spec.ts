@@ -95,6 +95,27 @@ describe('the bridge', () => {
     await closed
   })
 
+  test("a second viewer comes and goes; the pane's leaving ends the bridge and closes the others", async () => {
+    const path = socketPath()
+    const input = new PassThrough()
+    const output = new PassThrough()
+    let came = 0
+    output.setEncoding('utf8').on('data', (piece: string) => (came += piece.split(CONNECTED).length - 1))
+    const { closed } = bridge(path, input, output)
+    input.write(lineOf(STATE))
+    await until(() => existsSync(path))
+    const pane = connect(path)
+    await until(() => came === 1)
+    const passing = connect(path, () => passing.destroy())
+    await until(() => passing.destroyed && came === 2)
+    const large = viewer(path)
+    await until(() => large.states.length === 1)
+    pane.destroy()
+    await closed
+    await until(() => large.isEnded)
+    expect(existsSync(dirname(path))).toBe(false)
+  })
+
   test('ends once its viewer left, as when the pane is closed by hand', async () => {
     const path = socketPath()
     const { closed } = bridge(path, new PassThrough(), new PassThrough())

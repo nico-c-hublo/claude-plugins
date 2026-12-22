@@ -1,5 +1,5 @@
 import { Box, measureElement, Text, useApp, useInput, useStdin, useWindowSize, type DOMElement } from 'ink'
-import { createElement as el, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { createElement as el, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 
 import type { ViewerAction } from '../../types'
 import { KeysContext } from './elements'
@@ -25,7 +25,7 @@ const measure = (viewport: DOMElement | null, items: (DOMElement | null)[]) => {
   return { spans, viewHeight: viewport === null ? 0 : measureElement(viewport).height }
 }
 
-const useNotice = (notice: ViewerState['notice']) => {
+export const useNotice = (notice: ViewerState['notice']) => {
   const [goneId, setGoneId] = useState<number | null>(null)
   const id = notice?.id ?? null
   useEffect(() => {
@@ -107,8 +107,9 @@ export const App = ({ state, act }: { state: ViewerState; act: Act }) => {
       else if (letter === 'q') exit()
       else if (selected === undefined) return
       else if (key.return) act({ kind: 'toggle', id: selected.id })
-      // An open card's Copy button answers c itself; a folded row has none.
+      // An open card's buttons answer c and e themselves; a folded row has none.
       else if (letter === 'c' && !isOpen(selected)) act({ kind: 'copy', id: selected.id })
+      else if (letter === 'e' && state.canExpand && !isOpen(selected)) act({ kind: 'expand', id: selected.id })
     },
     { isActive: hasKeyboard },
   )
@@ -155,10 +156,10 @@ export const App = ({ state, act }: { state: ViewerState; act: Act }) => {
 // Subscribes to the states as they come; draws the latest.
 export type Feed = (onState: (state: ViewerState) => void) => void
 
-export const Live = ({ feed, act }: { feed: Feed; act: Act }) => {
+export const Live = ({ feed, act, view = App }: { feed: Feed; act: Act; view?: (props: { state: ViewerState; act: Act }) => ReactNode }) => {
   const [state, setState] = useState<ViewerState | null>(null)
   useEffect(() => feed(setState), [feed])
-  return state === null ? el(Text, { dimColor: true }, 'Waiting for Claude Code…') : el(App, { state, act })
+  return state === null ? el(Text, { dimColor: true }, 'Waiting for Claude Code…') : el(view, { state, act })
 }
 
 export const drawOnce = (state: ViewerState, columns: number) => screen(state, { columns, now: state.now })

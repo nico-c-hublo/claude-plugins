@@ -7,9 +7,14 @@ import { createElement as el } from 'react'
 import { App, drawOnce, Live, type Act, type Feed } from './app'
 import { bridge, privateSocketPath } from './bridge'
 import { follow } from './follow'
+import { drawLargeOnce, LargeView } from './large'
 import { withDefaults, type ViewerState } from './view'
 
-const USAGE = ['Usage: viewer.js <state.json>   draw a state', '       viewer.js <socket>       draw each state the bridge sends', '       viewer.js --bridge           relay states, saying on which socket'].join('\n')
+const USAGE = [
+  'Usage: viewer.js <state.json> [call id]   draw a state, or one of its commands large',
+  '       viewer.js <socket> [call id]       the same, for each state the bridge sends',
+  '       viewer.js --bridge                 relay states, saying on which socket',
+].join('\n')
 const DEFAULT_COLUMNS = 80
 
 const readState = (path: string): ViewerState => {
@@ -35,6 +40,8 @@ const fail = (message: string) => {
 
 const columnsWhenPiped = () => Number(process.env.COLUMNS) || DEFAULT_COLUMNS
 
+const drawing = (state: ViewerState, columns: number, id?: string) => (id === undefined ? drawOnce(state, columns) : drawLargeOnce(state, id, columns))
+
 const runBridge = () => {
   const path = privateSocketPath()
   const { closed, end } = bridge(path, process.stdin, process.stdout)
@@ -49,12 +56,12 @@ const runBridge = () => {
 }
 
 // Closes when the bridge does, which closes the pane it runs in. Piped, it prints each state.
-const runLive = (path: string) => {
+const runLive = (path: string, id?: string) => {
   if (!process.stdout.isTTY) {
     const columns = columnsWhenPiped()
     follow(
       path,
-      state => process.stdout.write(`${renderToString(drawOnce(state, columns), { columns })}\n`),
+      state => process.stdout.write(`${renderToString(drawing(state, columns, id), { columns })}\n`),
       () => process.exit(0),
     )
     return
@@ -63,13 +70,14 @@ const runLive = (path: string) => {
   const feed: Feed = draw => {
     send = follow(path, draw, () => app.unmount())
   }
-  const app = render(el(Live, { feed, act: action => send(action) }), { alternateScreen: true })
+  const view = id === undefined ? {} : { view: (props: { state: ViewerState; act: Act }) => el(LargeView, { ...props, id }) }
+  const app = render(el(Live, { feed, act: action => send(action), ...view }), { alternateScreen: true })
   // The person's q or Ctrl+C ends Ink alone: the open socket would keep the process, and its pane.
   void app.waitUntilExit().finally(() => process.exit(0))
 }
 
 const main = (args: string[]) => {
-  const [first] = args
+  const [first, id] = args
   if (first === undefined || first === '--help') {
     process.stderr.write(`${USAGE}\n`)
     return first === undefined ? 2 : 0
@@ -79,7 +87,7 @@ const main = (args: string[]) => {
     return null
   }
   if (!isFile(first)) {
-    runLive(first)
+    runLive(first, id)
     return null
   }
   let state: ViewerState
@@ -91,10 +99,11 @@ const main = (args: string[]) => {
   // Piped, it draws once at the width it is given and ends.
   if (!process.stdout.isTTY) {
     const columns = columnsWhenPiped()
-    process.stdout.write(`${renderToString(drawOnce(state, columns), { columns })}\n`)
+    process.stdout.write(`${renderToString(drawing(state, columns, id), { columns })}\n`)
     return 0
   }
-  render(el(App, { state, act: () => undefined }), { alternateScreen: true })
+  const shown = id === undefined ? el(App, { state, act: () => undefined }) : el(LargeView, { state, id, act: () => undefined })
+  render(shown, { alternateScreen: true })
   return null
 }
 
