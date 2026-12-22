@@ -61,6 +61,10 @@ const asked = atom({ plugin: 'shell-lens', key: 'asked' } as const, [])
 
 // The terminal pane of this load: a reload ends its bridge, and with it the pane.
 let terminal: TerminalPane | null = null
+// Closed by hand, but not ended: an undo would bring it back.
+let isTerminalGone = false
+
+const openedTerminal = () => (isTerminalGone ? null : terminal)
 
 const shownCalls = (all: BashCall[], viewAgent: string | undefined) =>
   (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
@@ -117,7 +121,7 @@ const actionsFor = (
 })
 
 const seatOf = (pane: UiPane | undefined): PaneSeat => {
-  if (terminal !== null) return 'front'
+  if (openedTerminal() !== null) return 'front'
   if (pane === undefined || !pane.isPlaced) return 'closed'
   return pane.isShown ? 'front' : 'behind'
 }
@@ -237,7 +241,25 @@ const act = async ($: EngineInterface, action: ViewerAction, context: PaneContex
 const forgetTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>, ended: TerminalPane) => {
   if (terminal !== ended) return
   terminal = null
+  isTerminalGone = false
   await update($, terminalOpen, () => false)
+  await refreshPaneSeat($)
+}
+
+const closeTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
+  const closing = terminal
+  if (closing === null) return
+  await forgetTerminal($, closing)
+  await closing.close()
+}
+
+// The bridge tells of a pane's end alone, which comes late when the close can be undone.
+const lookForTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
+  const looked = terminal
+  if (looked === null) return
+  const isGone = !(await looked.isThere())
+  if (terminal !== looked || isTerminalGone === isGone) return
+  isTerminalGone = isGone
   await refreshPaneSeat($)
 }
 
@@ -245,8 +267,10 @@ const forgetTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>, 
 // terminal pane did not open, or null once it is open.
 let opening: Promise<string | null> | null = null
 const openTerminal = ($: EngineInterface, context: PaneContext) => {
-  if (terminal !== null) return Promise.resolve(null)
+  if (openedTerminal() !== null) return Promise.resolve(null)
   opening ??= (async () => {
+    // Gives up the undo of one closed by hand: two would show the same calls.
+    await closeTerminal($)
     const opened = await openTerminalPane($, {
       snapshot: () => viewerState($, context.frame),
       act: action => act($, action, context),
@@ -273,16 +297,12 @@ const runTerminalCommand = async ($: EngineInterface, sub: '' | 'full' | 'close'
   if (sub === 'close') {
     // Typed while it opens: wait for the pane, to close it.
     await opening
-    const closing = terminal
-    if (closing !== null) {
-      await forgetTerminal($, closing)
-      await closing.close()
-    }
+    await closeTerminal($)
     await $.ui.close({ id: PANE })
     await refreshPaneSeat($)
     return CLOSED
   }
-  const wasOpen = terminal !== null
+  const wasOpen = openedTerminal() !== null
   const reason = await openTerminal($, context)
   if (reason === null) {
     if (sub === 'full') return (await terminal?.zoom()) ? TERMINAL_ZOOMED : notReachedText('zoom')
@@ -353,7 +373,8 @@ const openPane = async ($: EngineInterface, context: PaneContext, opener: Opener
 }
 
 const focusOrOpenPane = async ($: EngineInterface, context: PaneContext): Promise<{ isDone: boolean }> => {
-  if (terminal !== null) return { isDone: await terminal.focus() }
+  const open = openedTerminal()
+  if (open !== null) return { isDone: await open.focus() }
   const opened = await openPane($, context, 'chord')
   if (!opened.isPlaced) $.ui.toast(notPlacedText(opened.reason))
   return { isDone: true }
@@ -406,6 +427,7 @@ export const register: Register = (on, options) => {
     await update($, viewOffer, () => null)
 
     $.clock.every(1_000, () => {
+      void lookForTerminal($).catch(() => undefined)
       void (async () => {
         const list = await sessionCalls($)
         if (!list.some(c => c.status === 'running')) return

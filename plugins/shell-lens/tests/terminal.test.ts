@@ -35,6 +35,8 @@ type World = {
   viewed: unknown[]
   appPanes: string[]
   toasts: string[]
+  // Rex holds a pane the person closed, still running, while the close can be undone.
+  isHeld: boolean
   states: () => ViewerState[]
 }
 
@@ -76,6 +78,7 @@ const setUp = (
     viewed: [],
     appPanes: [],
     toasts: [],
+    isHeld: false,
     states: () => world.sent.map(text => JSON.parse(text) as ViewerState),
   }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -100,6 +103,7 @@ const setUp = (
       if (made.value.exitCode === 0 && bridge !== 'no viewer') say({ stream: 'stdout', text: 'connected\n' })
       return made
     }
+    if (cmd === 'rex' && args[1] === 'inspect' && world.isHeld) return { value: { ...fail().value, exitCode: 3 } }
     if (cmd === 'rex') return ok()
     throw new Error(`not found: ${cmd}`)
   })
@@ -416,6 +420,59 @@ test('the button opens the in-app pane, saying why, when the terminal pane does 
 
   expect(world.appPanes).toEqual(['shell-lens'])
   expect(world.toasts.join('\n')).toMatch(/No terminal pane: Rex did not open a pane/)
+})
+
+const buttonIn = async ($: Parameters<TestBody>[0]) => {
+  const drawn = await footer($)
+  const button = await drawn.find({ type: 'Button', key: 'open-pane' })
+  await drawn.unmount()
+  return button
+}
+
+const HELD_OPENERS = {
+  'the footer button': async ($: Parameters<TestBody>[0]) => {
+    const drawn = await footer($)
+    await drawn.press({ key: 'open-pane' })
+    await drawn.unmount()
+  },
+  '/shell-lens': ($: Parameters<TestBody>[0]) => typed($, ''),
+  'Ctrl+X Tab': async ($: Parameters<TestBody>[0]) => {
+    const above = await band($)
+    await $.ui.focus(CHORD)
+    await above.unmount()
+  },
+}
+
+for (const [opener, open] of Object.entries(HELD_OPENERS))
+  test(`a pane held for an undo counts as closed: the footer has its button, and ${opener} opens another`, TERMINAL, async ($, on) => {
+    const { clock, world } = setUp(on)
+    on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+    await start($, clock)
+    expect(await buttonIn($)).toBeUndefined()
+
+    world.isHeld = true
+    await clock.advance(1_000)
+    expect(await buttonIn($)).toBeTruthy()
+
+    await open($)
+    await clock.settle()
+    expect(splits(world)).toHaveLength(2)
+    expect(world.closed).toBe(1)
+  })
+
+test('a close that is undone brings the same pane back', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+  await start($, clock)
+  world.isHeld = true
+  await clock.advance(1_000)
+  world.isHeld = false
+  await clock.advance(1_000)
+
+  expect(await buttonIn($)).toBeUndefined()
+  expect(await typed($, '')).toMatch(/Keyboard moved to the Bash pane/)
+  expect(splits(world)).toHaveLength(1)
+  expect(world.closed).toBe(0)
 })
 
 // Ctrl+X Tab, as the engine raises it.

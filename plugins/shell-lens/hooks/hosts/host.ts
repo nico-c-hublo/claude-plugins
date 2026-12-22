@@ -11,6 +11,8 @@ export type Host = {
   // id, or null when the multiplexer refused. The pane closes when its program exits.
   open: (argv: string[], cwd: string) => Promise<string | null>
   close: (paneId: string) => Promise<void>
+  // False only when the multiplexer answers that it has no such pane: a failed lookup says nothing.
+  has: (paneId: string) => Promise<boolean>
   // Each resolves whether the multiplexer did it.
   focus: (paneId: string) => Promise<boolean>
   // Over the multiplexer's whole window, with the keyboard, until Claude Code's pane is focused.

@@ -6,7 +6,7 @@ The mod talks to the viewer through a bridge: the same bundle run with `--bridge
 
 Switching Claude Code's view to a subagent is the one action the mod cannot do for the viewer. `$.ui.view` answers only the person's own input in Claude Code, since the viewed agent takes the prompt's next Enter, and an action off the bridge is refused (`not person-initiated`). So the mod moves the keyboard to Claude Code's pane and offers the switch above the prompt, one key away. Having the multiplexer type that key for the person would pass the check by defeating it.
 
-The pane lives as long as the bridge. When Claude Code ends, even by a crash, the bridge's input closes, the bridge exits, and the viewer and its pane close with it. When the viewer leaves, its pane closed by hand, the bridge exits too, which tells the mod. A reload of the mod ends the bridge, so the mod opens a new pane.
+The pane lives as long as the bridge. When Claude Code ends, even by a crash, the bridge's input closes, the bridge exits, and the viewer and its pane close with it. When the viewer leaves, its pane closed by hand, the bridge exits too, which tells the mod. The Rex app holds a closed pane, its viewer running, while the close can be undone, so the mod also asks Rex for the pane each second. A reload of the mod ends the bridge, so the mod opens a new pane.
 
 ## Considered options
 

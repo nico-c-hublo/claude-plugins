@@ -1,6 +1,7 @@
 import type { $, Host } from './host'
 
 const RATIO = '35'
+const NOT_FOUND = 3
 
 // REX_BLOCK names the Rex pane Claude Code runs in; anything nested in a Rex pane inherits it, so
 // Rex is the last multiplexer asked.
@@ -35,6 +36,13 @@ export async function rex($: $): Promise<Host | null> {
 
     close: async paneId => {
       await $.process.run(['rex', 'block', 'close', paneId])
+    },
+
+    // A pane closed in the Rex app runs on while the close can be undone, and Rex has no such pane
+    // until it is.
+    has: async paneId => {
+      const ran = await $.process.run(['rex', 'block', 'inspect', paneId]).catch(() => null)
+      return ran?.exitCode !== NOT_FOUND
     },
 
     // Rex focuses the block it zooms, and unzooms when another one of the window is focused.
