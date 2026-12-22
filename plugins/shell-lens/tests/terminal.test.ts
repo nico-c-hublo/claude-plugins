@@ -35,6 +35,11 @@ type World = {
   viewed: unknown[]
   appPanes: string[]
   toasts: string[]
+  // Rex holds a pane the person closed, still running, while the close can be undone.
+  isHeld: boolean
+  // What a lookup of the pane answers instead, when set.
+  lookup: (() => unknown) | null
+  arePanesFailing: boolean
   states: () => ViewerState[]
 }
 
@@ -76,13 +81,19 @@ const setUp = (
     viewed: [],
     appPanes: [],
     toasts: [],
+    isHeld: false,
+    lookup: null,
+    arePanesFailing: false,
     states: () => world.sent.map(text => JSON.parse(text) as ViewerState),
   }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'shell-lens' } }))
   on('ui.open', (_, e) => (world.appPanes.push(e.id), { value: { isPlaced: true } }))
   on('ui.close', () => ({ value: undefined }))
-  on('ui.panes', () => ({ value: [] }))
+  on('ui.panes', () => {
+    if (world.arePanesFailing) throw new Error('no panes')
+    return { value: [] }
+  })
   on('ui.toast', (_, e) => (world.toasts.push(String((e as { text?: unknown }).text ?? e)), { value: undefined }))
   on('ui.copy', (_, e) => (world.copied.push(e.text), { value: copy as never }))
   on('ui.view', (_, e) => (world.viewed.push({ ...e }), { value: {} }) as never)
@@ -100,6 +111,8 @@ const setUp = (
       if (made.value.exitCode === 0 && bridge !== 'no viewer') say({ stream: 'stdout', text: 'connected\n' })
       return made
     }
+    if (cmd === 'rex' && args[1] === 'inspect' && world.lookup !== null) return world.lookup() as never
+    if (cmd === 'rex' && args[1] === 'inspect' && world.isHeld) return { value: { ...fail().value, exitCode: 3 } }
     if (cmd === 'rex') return ok()
     throw new Error(`not found: ${cmd}`)
   })
@@ -416,6 +429,201 @@ test('the button opens the in-app pane, saying why, when the terminal pane does 
 
   expect(world.appPanes).toEqual(['shell-lens'])
   expect(world.toasts.join('\n')).toMatch(/No terminal pane: Rex did not open a pane/)
+})
+
+const buttonIn = async ($: Parameters<TestBody>[0]) => {
+  const drawn = await footer($)
+  const button = await drawn.find({ type: 'Button', key: 'open-pane' })
+  await drawn.unmount()
+  return button
+}
+
+const HELD_OPENERS = {
+  'the footer button': async ($: Parameters<TestBody>[0]) => {
+    const drawn = await footer($)
+    await drawn.press({ key: 'open-pane' })
+    await drawn.unmount()
+  },
+  '/shell-lens': ($: Parameters<TestBody>[0]) => typed($, ''),
+  'Ctrl+X Tab': async ($: Parameters<TestBody>[0]) => {
+    const above = await band($)
+    await $.ui.focus(CHORD)
+    await above.unmount()
+  },
+}
+
+for (const [opener, open] of Object.entries(HELD_OPENERS))
+  test(`a pane held for an undo counts as closed: the footer has its button, and ${opener} opens another`, TERMINAL, async ($, on) => {
+    const { clock, world } = setUp(on)
+    on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+    await start($, clock)
+    expect(await buttonIn($)).toBeUndefined()
+
+    world.isHeld = true
+    await clock.advance(1_000)
+    expect(await buttonIn($)).toBeTruthy()
+
+    await open($)
+    await clock.settle()
+    expect(splits(world)).toHaveLength(2)
+    expect(world.closed).toBe(1)
+  })
+
+test('a close that is undone brings the same pane back', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+  await start($, clock)
+  world.isHeld = true
+  await clock.advance(1_000)
+  world.isHeld = false
+  await clock.advance(1_000)
+
+  expect(await buttonIn($)).toBeUndefined()
+  expect(await typed($, '')).toMatch(/Keyboard moved to the Bash pane/)
+  expect(splits(world)).toHaveLength(1)
+  expect(world.closed).toBe(0)
+})
+
+const emptyFooter = (on: On) => on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+const lookups = (world: World) => rexRuns(world).filter(r => r[2] === 'inspect')
+const unreachable = () => ({ value: { ...fail().value, exitCode: 4 } })
+
+test('a lookup that fails says nothing: the button stays away, or stays', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  emptyFooter(on)
+  await start($, clock)
+  world.lookup = unreachable
+  await clock.advance(1_000)
+  expect(await buttonIn($)).toBeUndefined()
+
+  world.lookup = null
+  world.isHeld = true
+  await clock.advance(1_000)
+  world.lookup = unreachable
+  await clock.advance(1_000)
+  expect(await buttonIn($)).toBeTruthy()
+})
+
+test('with openAtStart off, a reload while a close can be undone opens nothing', { options: { pane: 'terminal', openAtStart: false } }, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  await typed($, '')
+  world.isHeld = true
+  await clock.advance(1_000)
+
+  await start($, clock)
+  expect(splits(world)).toHaveLength(1)
+})
+
+test('/shell-lens right after a close opens another pane, not waiting for the next lookup', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  world.isHeld = true
+
+  expect(await typed($, '')).toMatch(/opened in a terminal pane/)
+  expect(splits(world)).toHaveLength(2)
+})
+
+test('Ctrl+X Tab right after a close opens another pane, not waiting for the next lookup', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  world.isHeld = true
+
+  await HELD_OPENERS['Ctrl+X Tab']($)
+  await clock.settle()
+  expect(splits(world)).toHaveLength(2)
+})
+
+test('inline, Haiku is asked about no card once the pane is closed by hand', { options: { pane: 'terminal', transcript: 'inline' } }, async ($, on) => {
+  const { clock, world } = setUp(on)
+  on('agent.list', () => ({ value: AGENTS as never }))
+  await start($, clock)
+  world.isHeld = true
+  await clock.advance(1_000)
+  await $.tool.call({ tool: 'Bash', command: 'cd a && make && make test && make install', description: 'Build and install', agentId: 'ag1' })
+
+  await (await band($, 'ag1')).unmount()
+  await clock.settle()
+  expect(world.asked).toBe(0)
+})
+
+test('a footer refresh that failed is done again at the next lookup', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  emptyFooter(on)
+  await start($, clock)
+  world.isHeld = true
+  world.arePanesFailing = true
+  await clock.advance(1_000)
+
+  world.arePanesFailing = false
+  await clock.advance(1_000)
+  expect(await buttonIn($)).toBeTruthy()
+})
+
+test('one lookup at a time, however slow Rex is', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  let answer: () => void = () => undefined
+  world.lookup = () => new Promise(done => (answer = () => done(ok())))
+
+  for (let second = 0; second < 3; second++) await clock.advance(1_000)
+  expect(lookups(world)).toHaveLength(1)
+  answer()
+})
+
+test('a held pane is ended for a new one even when the footer cannot be refreshed', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  world.isHeld = true
+  await clock.advance(1_000)
+  world.arePanesFailing = true
+
+  await typed($, '')
+  await clock.settle()
+  expect([world.closed, splits(world).length]).toEqual([1, 2])
+})
+
+// The engine puts the state back to its defaults as it swaps the conversation, for /clear as for
+// /resume. The kit keeps it, so the swap forgets it here, and can only answer as one not made.
+const clearing = (on: On) => {
+  const forgotten = new Set<string>()
+  on('session.load', () => {
+    forgotten.add('paneSeat').add('terminalOpen')
+    return { skip: 'the kit holds no conversation' }
+  })
+  on('state.get', async (_, e, next) => {
+    const held = await next(e)
+    return forgotten.has(e.key) ? { value: { version: held.value!.version, value: undefined } } : held
+  })
+  on('state.set', (_, e, next) => (forgotten.delete(e.key), next(e)))
+  return async ($: Parameters<TestBody>[0]) => void (await $.session.load({}))
+}
+
+for (const [mode, options] of [
+  ['terminal', TERMINAL.options],
+  ['in-app', { openAtStart: false }],
+] as const)
+  test(`after /clear, the footer keeps its button for a closed ${mode} pane`, { options }, async ($, on) => {
+    const { clock } = setUp(on)
+    const clear = clearing(on)
+    on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+    await start($, clock)
+    await typed($, 'close')
+    expect(await buttonIn($)).toBeTruthy()
+
+    await clear($)
+    expect(await buttonIn($)).toBeTruthy()
+  })
+
+test('after /clear, Ctrl+X Tab still reaches the open terminal pane', TERMINAL, async ($, on) => {
+  const { clock } = setUp(on)
+  const clear = clearing(on)
+  await start($, clock)
+
+  await clear($)
+  const above = await band($)
+  expect(await above.find({ type: 'Button', key: 'reach-pane' })).toBeTruthy()
+  await above.unmount()
 })
 
 // Ctrl+X Tab, as the engine raises it.

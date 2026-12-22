@@ -60,7 +60,7 @@ export type ViewerAction =
 export type ViewOffer = { id: number; agentId?: string; label: string }
 
 // Where the pane stands: in front, behind another pane's tab, or closed, as one waiting for a wider
-// terminal is. The terminal pane is in front while it is open.
+// terminal is. The terminal pane is in front until it is closed, by hand included.
 export type PaneSeat = 'front' | 'behind' | 'closed'
 
 declare module 'claude-code' {

@@ -21,6 +21,8 @@ export type TerminalPane = {
   // Says the state changed: the pane gets it within FEED_MS, the changes since folded into one send.
   changed: () => void
   close: () => Promise<void>
+  // False once it was closed by hand, though its program may still run; null when that is not known.
+  isThere: () => Promise<boolean | null>
   // Each resolves whether the multiplexer did it.
   focus: () => Promise<boolean>
   zoom: () => Promise<boolean>
@@ -149,6 +151,7 @@ async function connect($: $, host: Host, token: Child, viewer: string[], cwd: st
         sendInTurn()
       })
     },
+    isThere: () => host.has(paneId),
     focus: () => host.focus(paneId),
     zoom: () => host.zoom(paneId),
     focusClaude: () => host.focusClaude(),

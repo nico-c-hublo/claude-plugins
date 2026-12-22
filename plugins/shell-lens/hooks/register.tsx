@@ -61,6 +61,10 @@ const asked = atom({ plugin: 'shell-lens', key: 'asked' } as const, [])
 
 // The terminal pane of this load: a reload ends its bridge, and with it the pane.
 let terminal: TerminalPane | null = null
+// Closed by hand, but not ended: an undo would bring it back.
+let isTerminalGone = false
+
+const openedTerminal = () => (isTerminalGone ? null : terminal)
 
 const shownCalls = (all: BashCall[], viewAgent: string | undefined) =>
   (viewAgent ? all.filter(c => c.agentId === viewAgent) : all).slice(-SHOWN_CALLS).reverse()
@@ -117,7 +121,7 @@ const actionsFor = (
 })
 
 const seatOf = (pane: UiPane | undefined): PaneSeat => {
-  if (terminal !== null) return 'front'
+  if (openedTerminal() !== null) return 'front'
   if (pane === undefined || !pane.isPlaced) return 'closed'
   return pane.isShown ? 'front' : 'behind'
 }
@@ -125,6 +129,14 @@ const seatOf = (pane: UiPane | undefined): PaneSeat => {
 const refreshPaneSeat = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
   const seat = seatOf((await $.ui.panes()).find(p => p.id === PANE))
   if ((await read($, paneSeat)) !== seat) await update($, paneSeat, () => seat)
+}
+
+// Where the panes stand, from what this load knows: the state may say otherwise, after a /clear or
+// a write that failed.
+const writePaneState = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
+  const isOpen = () => openedTerminal() !== null
+  if ((await read($, terminalOpen)) !== isOpen()) await update($, terminalOpen, isOpen)
+  await refreshPaneSeat($)
 }
 
 const openInApp = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>, isFull = false): Promise<UiOpenResult> => {
@@ -237,16 +249,44 @@ const act = async ($: EngineInterface, action: ViewerAction, context: PaneContex
 const forgetTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>, ended: TerminalPane) => {
   if (terminal !== ended) return
   terminal = null
+  isTerminalGone = false
   await update($, terminalOpen, () => false)
   await refreshPaneSeat($)
+}
+
+const closeTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
+  const closing = terminal
+  if (closing === null) return
+  await forgetTerminal($, closing).finally(() => closing.close())
+}
+
+// One lookup at a time, so an older answer never lands after a newer one.
+let looking: Promise<void> | null = null
+// The bridge tells of a pane's end alone, which comes late when the close can be undone.
+const lookForTerminal = ($: StateDollar & Pick<CoreEngineInterface, 'ui'>) => {
+  looking ??= (async () => {
+    const looked = terminal
+    if (looked === null) return
+    const isThere = await looked.isThere()
+    if (isThere === null || terminal !== looked) return
+    isTerminalGone = !isThere
+    await writePaneState($)
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      looking = null
+    })
+  return looking
 }
 
 // One opening at a time: the session's start and the person may ask together. Resolves why the
 // terminal pane did not open, or null once it is open.
 let opening: Promise<string | null> | null = null
 const openTerminal = ($: EngineInterface, context: PaneContext) => {
-  if (terminal !== null) return Promise.resolve(null)
+  if (openedTerminal() !== null) return Promise.resolve(null)
   opening ??= (async () => {
+    // Gives up the undo of one closed by hand: two would show the same calls.
+    await closeTerminal($).catch(() => undefined)
     const opened = await openTerminalPane($, {
       snapshot: () => viewerState($, context.frame),
       act: action => act($, action, context),
@@ -273,16 +313,13 @@ const runTerminalCommand = async ($: EngineInterface, sub: '' | 'full' | 'close'
   if (sub === 'close') {
     // Typed while it opens: wait for the pane, to close it.
     await opening
-    const closing = terminal
-    if (closing !== null) {
-      await forgetTerminal($, closing)
-      await closing.close()
-    }
+    await closeTerminal($)
     await $.ui.close({ id: PANE })
     await refreshPaneSeat($)
     return CLOSED
   }
-  const wasOpen = terminal !== null
+  await lookForTerminal($)
+  const wasOpen = openedTerminal() !== null
   const reason = await openTerminal($, context)
   if (reason === null) {
     if (sub === 'full') return (await terminal?.zoom()) ? TERMINAL_ZOOMED : notReachedText('zoom')
@@ -332,7 +369,7 @@ const unaskedOpen = async ($: StateDollar, list: BashCall[], isOpen: (call: Bash
 }
 
 const askForTerminal = async ($: StateDollar & Pick<CoreEngineInterface, 'clock' | 'model'>, viewAgent: string | undefined, isWorth: (call: BashCall) => boolean) => {
-  if (terminal === null) return
+  if (openedTerminal() === null) return
   const list = shownCalls((await allCalls($)).calls, viewAgent)
   for (const call of await unaskedOpen($, list, isOpenIn(list, []), isWorth)) explainCall($, call, true)
 }
@@ -353,7 +390,9 @@ const openPane = async ($: EngineInterface, context: PaneContext, opener: Opener
 }
 
 const focusOrOpenPane = async ($: EngineInterface, context: PaneContext): Promise<{ isDone: boolean }> => {
-  if (terminal !== null) return { isDone: await terminal.focus() }
+  await lookForTerminal($)
+  const open = openedTerminal()
+  if (open !== null) return { isDone: await open.focus() }
   const opened = await openPane($, context, 'chord')
   if (!opened.isPlaced) $.ui.toast(notPlacedText(opened.reason))
   return { isDone: true }
@@ -406,6 +445,7 @@ export const register: Register = (on, options) => {
     await update($, viewOffer, () => null)
 
     $.clock.every(1_000, () => {
+      void lookForTerminal($)
       void (async () => {
         const list = await sessionCalls($)
         if (!list.some(c => c.status === 'running')) return
@@ -432,6 +472,14 @@ export const register: Register = (on, options) => {
 
     return next(e)
   })
+
+  // Swapping the conversation, as /clear and /resume do, puts the state back to its defaults and
+  // raises no session.start: where the panes stand is written again.
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    await writePaneState($).catch(() => undefined)
+    return loaded
+  }).catch(($, e, next) => next(e))
 
   // What it prints is for the person: none of it goes to the model.
   on('command.run', { command: COMMAND }, async ($, e) => {
