@@ -43,6 +43,8 @@ export type CardContext = {
     // Over the whole window: code and its explanation side by side, output lines wrapped.
     isFullWindow: boolean
     outputLines: number
+    // In a terminal's cells, where a column drawn with characters lines up.
+    isTerminal: boolean
   }
   facts: {
     // The call's breakdown, read once by the caller and kept.
@@ -112,6 +114,11 @@ const OP: Record<Joiner, string> = { first: '', and: '&& ', or: '|| ', then: '',
 const MIN_TEXT = 30
 const CODE_SHARE = 0.55
 const CODE_TEXT_GAP = 2
+// A space, the rule, a space.
+const RULED_GAP = 3
+// Folded, an output line is cut past this many rows: one line of minified JSON would fill the pane.
+const FOLDED_ROWS = 3
+const HAIKU_MARK = ' ✦'
 
 const JOIN_TEXT: Record<Joiner, string> = {
   first: '',
@@ -122,11 +129,22 @@ const JOIN_TEXT: Record<Joiner, string> = {
   background: '↓ in the background (&), and at once',
 }
 
-const spans = ({ Text, Link }: CardElements, isFullWindow: boolean, cwd: string) => (line: Line) =>
+const cut = (line: Line, most: number): Line => {
+  if (plain(line).length <= most) return line
+  let room = most - 1
+  const kept = line.flatMap(span => {
+    const text = span.text.slice(0, Math.max(0, room))
+    room -= span.text.length
+    return text === '' ? [] : [{ ...span, text }]
+  })
+  return [...kept, { text: '…', dim: true }]
+}
+
+const spans = ({ Text, Link }: CardElements, cwd: string) => (line: Line) =>
   line.length === 0 ? (
     <Text> </Text>
   ) : (
-    <Text wrap={isFullWindow ? 'wrap' : 'truncate-end'}>
+    <Text wrap="wrap">
       {line.flatMap(s =>
         linkPaths(s.text, cwd).map(piece =>
           piece.href !== null ? (
@@ -170,20 +188,34 @@ const steps = (Text: CardElements['Text'], items: Step[], depth: number, isFull:
   })
 }
 
-// Flags and redirections stay the glossary's facts, even on a line Haiku explains.
-const explanation = (Text: CardElements['Text'], s: Step, lead = '', ai?: string) => {
-  const more = details(s)
+const rowsIn = (text: string) => text.split('\n').length
+
+// Flags and redirections stay the glossary's facts, even on a line Haiku explains. Its lines are
+// broken here when `width` is given: the rule beside them is as tall as they are.
+const explanation = (Text: CardElements['Text'], s: Step, lead = '', ai?: string, width = Infinity) => {
+  const said = ai !== undefined ? breakLine(lead + ai, width - HAIKU_MARK.length) : breakLine(lead + s.what, width)
+  const more = breakLine(details(s), width)
   const what =
     ai !== undefined ? (
       <Text>
-        {lead + ai}
-        <Text dimColor> ✦</Text>
+        {said}
+        <Text dimColor>{HAIKU_MARK}</Text>
       </Text>
     ) : (
-      <Text>{lead + s.what}</Text>
+      <Text>{said}</Text>
     )
-  return [what, ...(more ? [<Text dimColor>{more}</Text>] : [])]
+  return {
+    lines: [what, ...(more ? [<Text dimColor>{more}</Text>] : [])],
+    height: rowsIn(said) + (more ? rowsIn(more) : 0),
+  }
 }
+
+// The column between code and explanation, so one is not read as the other.
+const rule = ({ Box, Text }: CardElements, height: number) => (
+  <Box flexShrink={0}>
+    <Text color="subtle">{Array(height).fill('│').join('\n')}</Text>
+  </Box>
+)
 
 export const nestedRows = (els: CardElements, items: Step[], pad: number): RenderChildren[] => {
   const { Box, Text } = els
@@ -191,7 +223,7 @@ export const nestedRows = (els: CardElements, items: Step[], pad: number): Rende
     <Box flexDirection="column" paddingLeft={pad}>
       <Text color="suggestion">{`↳ ${OP[s.joiner]}${s.text}`}</Text>
       <Box flexDirection="column" paddingLeft={2}>
-        {explanation(Text, s, LEAD[s.joiner])}
+        {explanation(Text, s, LEAD[s.joiner]).lines}
       </Box>
     </Box>,
     ...nestedRows(els, s.nested, pad + 2),
@@ -204,9 +236,9 @@ const inputBlock = ({ Box, Text }: CardElements, body: string[], isFull: boolean
   return (
     <Box flexDirection="column" paddingLeft={pad}>
       {shown.map(line => (
-        <Text dimColor wrap="wrap">{`│ ${line}`}</Text>
+        <Text dimColor wrap="wrap">{`┆ ${line}`}</Text>
       ))}
-      {hidden > 0 && <Text dimColor>{`│ … ${hidden} more lines`}</Text>}
+      {hidden > 0 && <Text dimColor>{`┆ … ${hidden} more lines`}</Text>}
     </Box>
   )
 }
@@ -216,7 +248,7 @@ const LEADING_OPERATOR = /^(\s*)(?:&&|\|\|)\s+/
 // Code is never cut: a line wider than its column goes on under itself, in the column.
 const annotated = (
   els: CardElements,
-  { width, isFullWindow }: CardContext['layout'],
+  { width, isFullWindow, isTerminal }: CardContext['layout'],
   rows: Row[],
   ai: BashCall['ai'],
   { skipped, isFull }: { skipped: number; isFull: boolean },
@@ -237,24 +269,42 @@ const annotated = (
   const opening = skipped > 0 ? rows.findIndex(isCommand) : -1
   if (opening >= 0) codes[opening] = codes[opening]!.replace(LEADING_OPERATOR, '$1')
 
-  // The card's border and padding take four columns, the gap between code and text two.
+  // The card's border and padding take four columns.
   const fullWidth = width - 4 - gutter
+  const between = isTerminal ? RULED_GAP : CODE_TEXT_GAP
   // Code alone sets the column: not a heredoc's lines, nor a step shown as a title or not at all.
   const longest = Math.max(0, ...rows.map((r, i) => (r.input || (r.step !== null && !isCommand(r)) ? 0 : codes[i]!.length)))
-  const codeWidth = Math.min(longest, Math.floor((fullWidth - CODE_TEXT_GAP) * CODE_SHARE))
-  const isWide = isFullWindow || fullWidth - CODE_TEXT_GAP - codeWidth >= MIN_TEXT
+  const codeWidth = Math.min(longest, Math.floor((fullWidth - between) * CODE_SHARE))
+  const isWide = isFullWindow || fullWidth - between - codeWidth >= MIN_TEXT
+  const textWidth = fullWidth - between - codeWidth
+  // Under the code, clear of the column where a line starts with a pipe of its own.
+  const inset = gutter > 0 ? gutter + CODE_TEXT_GAP : 5
 
   const out: RenderChildren[] = []
   let bare: string[] = []
   let input: string[] = []
   let isFolded = false
   const flush = () => {
-    if (bare.length > 0)
+    if (bare.length > 0) {
+      const source = bare.map(l => breakLine(l, fullWidth)).join('\n')
+      const lines = source.split('\n')
+      // A `do` or a `done` leaves the rule unbroken where it fits the code's column.
+      const isBesideRule = isTerminal && isWide && lines.every(line => line.length <= codeWidth)
       out.push(
-        <Box flexDirection="column" paddingLeft={gutter}>
-          <Code source={bare.map(l => breakLine(l, fullWidth)).join('\n')} language="bash" />
-        </Box>,
+        isBesideRule ? (
+          <Box flexDirection="row" paddingLeft={gutter}>
+            <Box width={codeWidth + 1} flexShrink={0}>
+              <Code source={source} language="bash" />
+            </Box>
+            {rule(els, lines.length)}
+          </Box>
+        ) : (
+          <Box flexDirection="column" paddingLeft={gutter}>
+            <Code source={source} language="bash" />
+          </Box>
+        ),
       )
+    }
     if (input.length > 0) out.push(inputBlock(els, input, isFull, gutter))
     isFolded ||= foldLines(input).hidden > 0
     bare = []
@@ -290,15 +340,20 @@ const annotated = (
           <Text dimColor>{number === null ? ' ' : String(number)}</Text>
         </Box>
       )
+    const source = breakLine(codes[i]!, isWide ? codeWidth : fullWidth)
+    const room = !isTerminal ? Infinity : isWide ? textWidth : width - 4 - inset - 2
+    const { lines, height } = explanation(Text, row.step, lead, said, room)
     if (isWide) {
       out.push(
-        <Box flexDirection="row" gap={CODE_TEXT_GAP}>
-          {marker(digits)}
+        // With the rule, a gap of one on each side of it: the number's column takes the other.
+        <Box flexDirection="row" gap={isTerminal ? 1 : CODE_TEXT_GAP}>
+          {marker(isTerminal ? digits + 1 : digits)}
           <Box width={codeWidth} flexShrink={0}>
-            <Code source={breakLine(codes[i]!, codeWidth)} language="bash" />
+            <Code source={source} language="bash" />
           </Box>
+          {isTerminal && rule(els, Math.max(rowsIn(source), height))}
           <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-            {explanation(Text, row.step, lead, said)}
+            {lines}
           </Box>
         </Box>,
       )
@@ -306,11 +361,20 @@ const annotated = (
       out.push(
         <Box flexDirection="row">
           {marker(gutter)}
-          <Code source={breakLine(codes[i]!, fullWidth)} language="bash" />
+          <Code source={source} language="bash" />
         </Box>,
-        <Box flexDirection="column" paddingLeft={gutter > 0 ? gutter + CODE_TEXT_GAP : 5}>
-          {explanation(Text, row.step, lead, said)}
-        </Box>,
+        isTerminal ? (
+          <Box flexDirection="row" gap={1} paddingLeft={inset}>
+            {rule(els, height)}
+            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+              {lines}
+            </Box>
+          </Box>
+        ) : (
+          <Box flexDirection="column" paddingLeft={inset}>
+            {lines}
+          </Box>
+        ),
       )
     }
     out.push(...nestedRows(els, row.step.nested, gutter + row.code.length - row.code.trimStart().length + 2))
@@ -338,7 +402,7 @@ export const agentTypeOf = (labels: Record<string, string>, agentId: string) => 
 
 export const openAgentLabel = (agentType: string) => `Open ${agentType}'s conversation`
 
-const header = (call: BashCall, { els, facts, person, actions }: CardContext) => {
+const header = (call: BashCall, { els, facts, person, actions }: CardContext, isWhole = false) => {
   const { Box, Text, Button } = els
   const { toggle, openAgent } = actions
   const time = timeOf(call, facts.now)
@@ -362,7 +426,7 @@ const header = (call: BashCall, { els, facts, person, actions }: CardContext) =>
   const tag = <Text color="suggestion">{`⑂ ${agentType}`}</Text>
   const what = [
     <Box flexGrow={1} flexShrink={1}>
-      <Text bold wrap="truncate-end">
+      <Text bold wrap={isWhole ? 'wrap' : 'truncate-end'}>
         {parts.dir !== null && <Text dimColor>{`${parts.dir}${PROMPT}`}</Text>}
         {parts.text}
       </Text>
@@ -425,12 +489,21 @@ const header = (call: BashCall, { els, facts, person, actions }: CardContext) =>
   )
 }
 
+const rowsOf = (line: Line, width: number, most: number) => Math.max(1, Math.ceil(Math.min(plain(line).length, most) / width))
+
+// One at least: a line longer than its share is still shown.
+const fitting = (lines: Line[], rows: number, cost: (line: Line) => number) => {
+  let used = 0
+  const over = lines.findIndex(line => (used += cost(line)) > rows)
+  return over === -1 ? lines.length : Math.max(1, over)
+}
+
 const separatorsIn = (items: Step[]): Separator[] => [...separatorsOf(items).filter(s => s !== null), ...items.flatMap(s => separatorsIn(s.nested))]
 
 // What drawing a command's output takes of a card's context, so the large view can draw it too.
 export type OutputContext = {
   els: CardElements
-  layout: Pick<CardContext['layout'], 'isFullWindow' | 'outputLines'>
+  layout: Pick<CardContext['layout'], 'width' | 'isFullWindow' | 'outputLines'>
   facts: Pick<CardContext['facts'], 'analysis' | 'cwd'>
   person: Pick<CardContext['person'], 'fullIds'>
 }
@@ -451,25 +524,41 @@ export const output = (call: BashCall, { els, layout, facts, person }: OutputCon
   const out = render(call.stdout)
   const err = render(call.stderr)
   const isFull = person.fullIds.includes(call.id)
-  const toSpans = spans(els, layout.isFullWindow, ranIn(call, facts.cwd))
+  const toSpans = spans(els, ranIn(call, facts.cwd))
   const separators = separatorsIn(facts.analysis(call.id, call.command).steps)
+  const width = layout.width - 4
+  const most = layout.isFullWindow ? Infinity : FOLDED_ROWS * width
+  const cost = (line: Line) => rowsOf(line, width, most)
   const titled = (line: Line) => {
     const separator = separators.find(s => s.printed === plain(line).trim() && s.title !== '')
-    return separator ? separatorTitle(Text, separator) : toSpans(line)
+    return separator ? separatorTitle(Text, separator) : toSpans(isFull ? line : cut(line, most))
   }
   const rows: RenderChildren[] = []
+  let isLong = false
   const section = (title: string, lines: Line[], tone?: string) => {
     if (lines.length === 0) return
-    const shown = isFull ? lines : lines.slice(-outputLines)
-    const hidden = lines.length - shown.length
     rows.push(
       <Box marginTop={1}>
         <Text color={tone} dimColor={!tone}>
-          {`${title} · ${lines.length} line${lines.length === 1 ? '' : 's'}${hidden > 0 ? `, last ${shown.length}` : ''}`}
+          {`${title} · ${lines.length} line${lines.length === 1 ? '' : 's'}`}
         </Text>
       </Box>,
     )
-    rows.push(...shown.map(titled))
+    // The start says what the output is, the end how it came out: the end gets the most rows.
+    const headRows = Math.floor(outputLines / 3)
+    const head = fitting(lines, headRows, cost)
+    const tail = fitting([...lines].reverse(), outputLines - headRows, cost)
+    const leftOut = lines.length - head - tail
+    // One line hidden would take a line to say so.
+    const isFolded = leftOut > 1
+    isLong ||= isFolded || lines.some(line => plain(line).length > most)
+    if (isFull || !isFolded) {
+      rows.push(...lines.map(titled))
+      return
+    }
+    rows.push(...lines.slice(0, head).map(titled))
+    rows.push(<Text dimColor>{`… ${leftOut} more lines …`}</Text>)
+    rows.push(...lines.slice(-tail).map(titled))
   }
   if (out.fullScreen && out.fullScreen.length > 0) section('Last full-screen frame', out.fullScreen)
   section('Output', out.lines)
@@ -480,14 +569,13 @@ export const output = (call: BashCall, { els, layout, facts, person }: OutputCon
         <Text dimColor>No output.</Text>
       </Box>,
     )
-  const longest = Math.max(out.lines.length, err.lines.length, out.fullScreen?.length ?? 0)
-  return { rows, isLong: longest > outputLines }
+  return { rows, isLong }
 }
 
 // Shows everything a card folded: a long output, a long heredoc, or both.
-const moreButton = (call: BashCall, { els: { Button }, layout, person, actions }: CardContext, isLong: boolean) => {
+const moreButton = (call: BashCall, { els: { Button }, person, actions }: CardContext, isLong: boolean) => {
   const isFull = person.fullIds.includes(call.id)
-  const folded = isLong ? `Last ${layout.outputLines} lines` : 'Fold input'
+  const folded = isLong ? 'Fold output' : 'Fold input'
   const unfolded = isLong ? 'Full output' : 'Full input'
   return <Button key={`full-${call.id}`} label={isFull ? folded : unfolded} dimColor {...person.keys(call, 'o')} onPress={() => actions.toggleFull(call.id)} />
 }
@@ -529,7 +617,7 @@ export const card = (call: BashCall, ctx: CardContext) => {
   const laid = rows === null ? null : annotated(els, layout, rows, call.ai, { skipped, isFull })
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={TONE[call.status]} paddingX={1} hover={{ scope: scope(call.id), borderColor: 'claude' }}>
-      {header(call, ctx)}
+      {header(call, ctx, true)}
       {facts.askingIds.includes(call.id) && <Text dimColor>✦ asking Haiku…</Text>}
       {call.agentId !== null && <Text color="suggestion" wrap="truncate-end">{`⑂ ${facts.labels[call.agentId] ?? 'subagent'}`}</Text>}
       {summary !== '' && <Text dimColor wrap="truncate-end">{`✦ ${summary}`}</Text>}

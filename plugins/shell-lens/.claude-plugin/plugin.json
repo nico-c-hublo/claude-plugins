@@ -1,6 +1,6 @@
 {
   "name": "shell-lens",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "author": {
     "name": "nico-c-hublo"
   },
@@ -37,7 +37,7 @@
     "outputLines": {
       "type": "string",
       "title": "Output lines",
-      "description": "How many of the last output lines a command shows before you press Full output.",
+      "description": "How many rows of output, from its start and its end, a command shows before you press Full output.",
       "options": ["8", "15", "30", "60"],
       "default": "15"
     }

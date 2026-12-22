@@ -121,7 +121,7 @@ const Page = ({ state, call, columns, now, height, offset, viewHeight, isUnfolde
   ].filter(line => line !== '')
   const printed = output(call, {
     els: elements,
-    layout: { isFullWindow: true, outputLines: Number.MAX_SAFE_INTEGER },
+    layout: { width: inner, isFullWindow: true, outputLines: Number.MAX_SAFE_INTEGER },
     facts: { analysis, cwd: state.cwd },
     person: { fullIds: [call.id] },
   }).rows as unknown as ReactNode[]

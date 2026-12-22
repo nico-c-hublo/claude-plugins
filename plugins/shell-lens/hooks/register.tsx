@@ -599,7 +599,7 @@ export const register: Register = (on, options) => {
         const isOpen = (c: BashCall) => opened.includes(c.id)
         return card(call, {
           els,
-          layout: { width: Math.max(40, (e.viewport?.columns ?? 100) - 2), isFullWindow: false, outputLines },
+          layout: { width: Math.max(40, (e.viewport?.columns ?? 100) - 2), isFullWindow: false, outputLines, isTerminal: e.surface === 'terminal' },
           facts: { analysis, cwd, now, labels, viewAgent: null, askingIds, summaryOf: () => summary },
           person: { isOpen, fullIds, keys: () => ({}) },
           actions: actionsFor($, e.surface, id => update($, inlineOpened, flip(id)), isOpen, isWorthAsking),
@@ -800,7 +800,7 @@ export const register: Register = (on, options) => {
     }
     return pane({
       els: { Box, Text, Button, Code, Link, Progress },
-      layout: { width, isFullWindow, outputLines },
+      layout: { width, isFullWindow, outputLines, isTerminal: e.surface === 'terminal' },
       facts: { analysis, cwd, now, labels, viewAgent, askingIds },
       person: { isOpen, fullIds },
       actions: {

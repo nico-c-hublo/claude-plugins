@@ -25,7 +25,7 @@ type Drawn = { columns: number; now: number; selectedId?: string; act?: (action:
 export const screen = (state: ViewerState, { columns, now, selectedId, act = ignore }: Drawn) =>
   pane({
     els: elements,
-    layout: { width: columns, isFullWindow: false, outputLines: state.outputLines },
+    layout: { width: columns, isFullWindow: false, outputLines: state.outputLines, isTerminal: true },
     facts: { analysis, cwd: state.cwd, now, labels: state.agents, viewAgent: state.view.agentId, askingIds: [] },
     person: { isOpen: isOpenInState(state), fullIds: state.fullIds, ...(selectedId === undefined ? {} : { selectedId }) },
     actions: {
