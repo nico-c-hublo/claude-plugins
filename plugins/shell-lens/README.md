@@ -15,7 +15,8 @@ The pane lists the last 40 commands, newest first. The newest is open as a card;
 **The command, each line explained**
 
 - Syntax-highlighted, one command per line. `&&`, `||` and `|` start the line they join; loop bodies are indented.
-- Each line has a plain-words explanation beside it, or under it when fewer than 30 columns are left. Long lines wrap; they are never cut.
+- Each line has a plain-words explanation beside it, or under it when fewer than 30 columns are left. In a terminal, a vertical rule sets the explanation apart from the code. Long lines wrap; they are never cut.
+- An open card shows its title whole.
 - A command of several pipelines numbers them, and says what each waits for: `if 1 worked`, `if 2 failed`.
 - A leading `cd` is not a step: the card says `in plugins/shell-lens` when it leads to another folder, and nothing otherwise.
 - An `echo "--- tests"` that marks a part shows as a title, in the steps and in the output. One said on a condition (`&& echo "== OK" || echo "== KO"`) stays a step.
@@ -39,7 +40,7 @@ The pane lists the last 40 commands, newest first. The newest is open as a card;
 
 - Replayed through a small terminal emulator, so you see the screen the command left, not raw escape codes: colours kept, a spinner or progress bar at its last frame, a menu at its final selection, a full-screen app at its last frame.
 - When the command succeeds, stderr is shown apart, in red. When it fails, Claude Code returns output and errors as one text, shown together.
-- Long output shows its last lines, with a **Full output** button (the last 64,000 characters). The same button unfolds a long heredoc.
+- Output lines wrap. Long output shows its first and last lines, a long line its first three rows, with a **Full output** button (the last 64,000 characters). The same button unfolds a long heredoc.
 - File paths (`src/app.ts:12:3`, `./lib/x.js`, `/tmp/out`) are links that open the file at its top. Relative paths are read from the session's folder.
 - A running command shows a spinner. Its output arrives when it ends: Claude Code gives a mod no stream of a foreground command. A background command's output file is read every 2 seconds, for up to 30 minutes.
 
@@ -130,7 +131,7 @@ What `/shell-lens` prints is for you alone: none of it goes to Claude.
 
 - At session start, in a terminal at least 144 columns wide, or 110 if you opened it before, with `/shell-lens` or the footer's button, and have not closed it since. In a narrower terminal it waits until the terminal widens or you open it.
 - `/shell-lens` opens it at any width: docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise.
-- Over the whole window (`full`), explanations are always beside their line and output lines wrap instead of being cut.
+- Over the whole window (`full`), explanations are always beside their line and a long output line is shown whole.
 
 **In a terminal pane**: with the option *Where the pane opens* set to `terminal`, and Claude Code running in [Rex](https://www.superlogical.com/rex/docs), the pane opens in a Rex pane of its own, right of Claude Code's and 35% of the width, without taking the keyboard, instead of beside the transcript. Commands show there as they start, with their output when they end and Haiku's lines when they arrive. It closes with Claude Code, a crash included, with `/shell-lens close`, or by hand; `/shell-lens`, `Ctrl+X Tab` or the footer's button opens it again. One closed in the Rex app runs on while Rex can undo the close: it counts as closed all the same, undoing brings it back, and opening a pane ends it. `/clear` and `/resume` keep it, and a reload of the plugin opens it again. A `claude -p` run opens none. It is drawn by `viewer/viewer.js`, run by `bun` or `node` 22 or newer, looked for on the `PATH`, then where bun, mise, Volta and asdf install them. Outside Rex, with neither runtime, or when the terminal pane does not start, the pane opens in Claude Code, with a note saying why.
 
@@ -170,7 +171,7 @@ Set them in `/config` (rows `shell-lens.openAtStart`, `shell-lens.pane`, `shell-
 | Where the pane opens | `app` | `app`: beside the transcript, drawn by Claude Code. `terminal`: in a terminal pane beside Claude Code's (see [Use](#use)). |
 | Model explanation | `complex` | `complex`: Haiku explains commands of three or more steps, with a nested script, or longer than 160 characters. `always`: every command. `off`: built-in breakdown only, no model calls. |
 | Tool runs in the transcript | `compact` | `compact`, `unfold` or `inline`: see [In the transcript](#in-the-transcript). |
-| Output lines | `15` | How many last output lines each command shows before **Full output**. |
+| Output lines | `15` | How many rows of output each command shows before **Full output**: a third from its start, the rest from its end. |
 
 **Privacy**: the Haiku explanation sends the command text (its first 40 lines) and its description to Haiku, on your session's account.
 

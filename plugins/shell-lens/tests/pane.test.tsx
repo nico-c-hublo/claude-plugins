@@ -348,12 +348,12 @@ test('a long heredoc is folded until the full text is asked for', async ($, on) 
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^write the text below to notes\.txt, replacing it$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /^│ line 3$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /^│ line 4$/ })).toBeFalsy()
-  expect(await ui.find({ type: 'Text', text: /^│ … 7 more lines$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^┆ line 3$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^┆ line 4$/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /^┆ … 7 more lines$/ })).toBeTruthy()
   expect((await ui.find({ key: `full-${ids[0]}` }))?.props).toMatchObject({ label: 'Full input' })
   await ui.press({ key: `full-${ids[0]}` })
-  expect(await ui.find({ type: 'Text', text: /^│ line 10$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^┆ line 10$/ })).toBeTruthy()
   expect((await ui.find({ key: `full-${ids[0]}` }))?.props).toMatchObject({ label: 'Fold input' })
   await ui.unmount()
 })
@@ -366,7 +366,7 @@ test('a heredoc cut short, with no end tag, can still be unfolded', async ($, on
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: `full-${ids[0]}` })
-  expect(await ui.find({ type: 'Text', text: /^│ line 10$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^┆ line 10$/ })).toBeTruthy()
   await ui.unmount()
 })
 
@@ -989,7 +989,7 @@ test('other fences, and a shell block still streaming, get no button', async ($,
 const besides = async (ui: { findAll: (q: { type: string }) => Promise<{ props: unknown; text?: string }[]> }) =>
   (await ui.findAll({ type: 'Box' })).filter(b => {
     const p = b.props as { flexDirection?: string; gap?: number }
-    return p.flexDirection === 'row' && p.gap === 2 && /^\d?(ls |du |grep |wc |&& |\| )/.test(b.text ?? '')
+    return p.flexDirection === 'row' && (p.gap === 1 || p.gap === 2) && /^\d?(ls |du |grep |wc |&& |\| )/.test(b.text ?? '')
   })
 
 const LONG = `du -sh /Users/someone/projects/${'a-long-folder-name/'.repeat(3)}src && grep -rn TODO . | wc -l`
@@ -1148,20 +1148,68 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
-  test(`${surface}: over the whole window, output lines wrap rather than being cut`, async ($, on) => {
-    setUp(on, () => ({ result: { stdout: `${'word '.repeat(40)}\n`, stderr: '', interrupted: false } }))
+  test(`${surface}: a long output line wraps, cut after a few rows unless the pane has the window`, async ($, on) => {
+    setUp(on, () => ({ result: { stdout: `${'word '.repeat(80)}end\n`, stderr: '', interrupted: false } }))
     await $.session.start({ cwd: '/', surface, isInteractive: true })
     await $.tool.call({ tool: 'Bash', command: 'echo words', description: 'Say words' })
-    const wraps = async (placement: 'dock' | 'full') => {
+    const shown = async (placement: 'dock' | 'full') => {
       const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement }, surface })
       const line = await ui.find({ type: 'Text', text: /^word word/ })
       await ui.unmount()
-      return (line?.props as { wrap?: string }).wrap
+      return line?.text
     }
-    expect(await wraps('dock')).toBe('truncate-end')
-    expect(await wraps('full')).toBe('wrap')
+    expect(await shown('dock')).toMatch(/…$/)
+    expect(await shown('full')).toMatch(/end$/)
   })
 }
+
+test('a cut line has a Full output button, however short the output', async ($, on) => {
+  const { ids } = setUp(on, () => ({ result: { stdout: `${'word '.repeat(80)}end`, stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'echo words', description: 'Say words' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ key: `full-${ids[0]}` }))?.props).toMatchObject({ label: 'Full output' })
+  await ui.press({ key: `full-${ids[0]}` })
+  expect(await ui.find({ type: 'Text', text: /end$/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+const numbered = (count: number) => Array.from({ length: count }, (_, i) => `row ${i + 1}`).join('\n')
+
+for (const [count, leftOut] of [[40, 25], [16, 0]] as const) {
+  test(`folded output of ${count} lines ${leftOut > 0 ? 'keeps its first and last lines' : 'hides no single line'}`, async ($, on) => {
+    setUp(on, () => ({ result: { stdout: numbered(count), stderr: '', interrupted: false } }))
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'seq', description: 'Count' })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    for (const row of [1, 5, count - 9, count]) expect(await ui.find({ type: 'Text', text: new RegExp(`^row ${row}$`) })).toBeTruthy()
+    expect(Boolean(await ui.find({ type: 'Text', text: /^row 6$/ }))).toBe(leftOut === 0)
+    expect(Boolean(await ui.find({ type: 'Text', text: `… ${leftOut} more lines …` }))).toBe(leftOut > 0)
+    await ui.unmount()
+  })
+}
+
+test('a rule stands between code and explanation in a terminal, not on other surfaces', async ($, on) => {
+  setUp(on, ok)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(Boolean(await ui.find({ type: 'Text', text: /^│(\n│)*$/ }))).toBe(surface === 'terminal')
+    await ui.unmount()
+  }
+})
+
+test('an open card shows its title whole, a folded row keeps to its line', async ($, on) => {
+  setUp(on, ok)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List the files' })
+  await $.tool.call({ tool: 'Bash', command: 'pwd', description: 'Say where we are' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /^Say where we are$/ }))?.props).toMatchObject({ wrap: 'wrap' })
+  expect((await ui.find({ type: 'Text', text: /^List the files$/ }))?.props).toMatchObject({ wrap: 'truncate-end' })
+  await ui.unmount()
+})
 
 test('minimized on the desktop app, the pane shows the running count and the newest command', async ($, on) => {
   let finish = () => {}

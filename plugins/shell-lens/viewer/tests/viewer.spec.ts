@@ -41,8 +41,8 @@ describe('the fixture', () => {
     expect(cardOf(text, 'Read the missing config')[0]).toMatch(/✗ .*exit 1/)
     expect(text).toContain('No such file or directory')
     expect(cardOf(text, 'Build the app').join('\n')).toContain('Running: its output shows here when it ends.')
-    expect(text).toMatch(/git log --oneline -20 +lists the last 20 commits, one line each ✦/)
-    expect(text).toMatch(/\| awk '\{print \$1\}' +keeps each commit's hash ✦/)
+    expect(text).toMatch(/git log --oneline -20 +│ lists the last 20 commits, one line each ✦/)
+    expect(text).toMatch(/\| awk '\{print \$1\}' +│ keeps each commit's hash ✦/)
   })
 
   test('keeps the marks on folded rows: delete, subagent, exit, running', () => {
@@ -67,24 +67,24 @@ describe('the fixture', () => {
 })
 
 describe('a multi-line command', () => {
-  // Its longest line is 22 columns; the card's border and padding take 4, the line numbers 3, the gap 2.
+  // Its longest line is 22 columns; the card's border and padding take 4, the line numbers 3, the rule 3.
   const lineOf = (columns: number) => cardOf(draw(only(ID.multi), columns), 'Rebase on main')
 
   test('keeps each explanation beside its line while 30 columns are left for it', () => {
-    expect(lineOf(61).some(l => /git fetch origin +download remote/.test(l))).toBe(true)
+    expect(lineOf(62).some(l => /git fetch origin +│ download remote/.test(l))).toBe(true)
   })
 
   test('moves the explanations under their line with fewer', () => {
-    const lines = lineOf(60)
+    const lines = lineOf(61)
     const at = lines.findIndex(l => /│ 1  git fetch origin +│/.test(l))
     expect(at).toBeGreaterThan(-1)
-    expect(lines[at + 1]).toMatch(/│ {6}download remote commits/)
+    expect(lines[at + 1]).toMatch(/│ {6}│ download remote commits/)
   })
 })
 
-test('a long title is cut inside the card, the marks at its right kept whole', () => {
+test('an open card shows its title whole; a folded row is cut, the marks at its right kept', () => {
   const text = draw(only(ID.haiku, ID.multi), 50)
-  expect(cardOf(text, 'Show the files')[0]).toMatch(/the last \S+… │$/)
+  expect(cardOf(text, 'Show the files').slice(0, 2).join('\n')).toMatch(/non-merge │\n│ +commits +│/)
   expect(text.split('\n').find(l => l.includes('Rebase on'))).toMatch(/Rebase on .*\S… +▲ REWRITE$/)
 })
 
@@ -113,12 +113,12 @@ const live = (state: ViewerState) => mounted(el(App, { state, act: () => undefin
 
 test('resizing the terminal redraws at the new width', async () => {
   const { stdout, app, last } = live(only(ID.multi))
-  expect(last()).toMatch(/git fetch origin +download remote commits/)
+  expect(last()).toMatch(/git fetch origin +│ download remote commits/)
   stdout.columns = 40
   stdout.emit('resize')
   await new Promise(done => setTimeout(done, 50))
-  expect(last()).not.toMatch(/git fetch origin +download/)
-  expect(last()).toMatch(/│ {6}download remote/)
+  expect(last()).not.toMatch(/git fetch origin +│ download/)
+  expect(last()).toMatch(/│ {6}│ download remote/)
   app.unmount()
 })
 
@@ -215,10 +215,11 @@ describe('the keys', () => {
     const long = { ...STATE.calls.find(c => c.id === ID.haiku)!, stdout: Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') }
     const { press, actions, last, app } = await keyboard({ ...STATE, calls: [long, ...only(ID.multi).calls] })
     expect(last()).toContain('o: Full output')
-    expect(last()).not.toMatch(/line 0\b/)
+    expect(last()).toContain('… 5 more lines …')
+    expect(last()).not.toMatch(/line 7\b/)
     await press('o')
-    expect(last()).toMatch(/line 0\b/)
-    expect(last()).toContain('o: Last 15 lines')
+    expect(last()).toMatch(/line 7\b/)
+    expect(last()).toContain('o: Fold output')
     await press('c', 'x', 'o', 'c', KEY.down, 'x', 'c')
     expect(actions).toEqual([
       { kind: 'full', id: ID.haiku },

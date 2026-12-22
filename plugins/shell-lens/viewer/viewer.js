@@ -15714,15 +15714,23 @@ var breakdownOf = (command) => {
   if (call.exitCode === null || call.exitCode === 0)
     return null;
   return `exit ${call.exitCode}`;
-}, timeOf = (call, now) => call.status === "unknown" ? "—" : elapsed((call.endedAt ?? now) - call.startedAt), LEAD = { or: "if that failed: ", background: "in the background, at once: " }, OP = { first: "", and: "&& ", or: "|| ", then: "", pipe: "| ", background: "& " }, MIN_TEXT = 30, CODE_SHARE = 0.55, CODE_TEXT_GAP = 2, JOIN_TEXT = {
+}, timeOf = (call, now) => call.status === "unknown" ? "—" : elapsed((call.endedAt ?? now) - call.startedAt), LEAD = { or: "if that failed: ", background: "in the background, at once: " }, OP = { first: "", and: "&& ", or: "|| ", then: "", pipe: "| ", background: "& " }, MIN_TEXT = 30, CODE_SHARE = 0.55, CODE_TEXT_GAP = 2, RULED_GAP = 3, FOLDED_ROWS = 3, HAIKU_MARK = " ✦", JOIN_TEXT = {
   first: "",
   and: "↓ only if that succeeded (&&)",
   or: "↓ only if that failed (||)",
   then: "↓ then (;)",
   pipe: "│ its output is piped into (|)",
   background: "↓ in the background (&), and at once"
-}, spans = ({ Text, Link }, isFullWindow, cwd) => (line) => line.length === 0 ? /* @__PURE__ */ h(Text, null, " ") : /* @__PURE__ */ h(Text, {
-  wrap: isFullWindow ? "wrap" : "truncate-end"
+}, cut = (line, most) => {
+  if (plain(line).length <= most)
+    return line;
+  let room = most - 1;
+  return [...line.flatMap((span) => {
+    let text = span.text.slice(0, Math.max(0, room));
+    return room -= span.text.length, text === "" ? [] : [{ ...span, text }];
+  }), { text: "…", dim: !0 }];
+}, spans = ({ Text, Link }, cwd) => (line) => line.length === 0 ? /* @__PURE__ */ h(Text, null, " ") : /* @__PURE__ */ h(Text, {
+  wrap: "wrap"
 }, line.flatMap((s) => linkPaths(s.text, cwd).map((piece) => piece.href !== null ? /* @__PURE__ */ h(Link, {
   href: piece.href
 }, piece.text) : /* @__PURE__ */ h(Text, {
@@ -15762,14 +15770,23 @@ var breakdownOf = (command) => {
       rows.push(...steps(Text, s.nested, depth + 1, isFull));
     return rows;
   });
-}, explanation = (Text, s, lead = "", ai) => {
-  let more = details(s);
-  return [ai !== void 0 ? /* @__PURE__ */ h(Text, null, lead + ai, /* @__PURE__ */ h(Text, {
-    dimColor: !0
-  }, " ✦")) : /* @__PURE__ */ h(Text, null, lead + s.what), ...more ? [/* @__PURE__ */ h(Text, {
-    dimColor: !0
-  }, more)] : []];
-}, nestedRows = (els, items, pad) => {
+}, rowsIn = (text) => text.split(`
+`).length, explanation = (Text, s, lead = "", ai, width = 1 / 0) => {
+  let said = ai !== void 0 ? breakLine(lead + ai, width - HAIKU_MARK.length) : breakLine(lead + s.what, width), more = breakLine(details(s), width);
+  return {
+    lines: [ai !== void 0 ? /* @__PURE__ */ h(Text, null, said, /* @__PURE__ */ h(Text, {
+      dimColor: !0
+    }, HAIKU_MARK)) : /* @__PURE__ */ h(Text, null, said), ...more ? [/* @__PURE__ */ h(Text, {
+      dimColor: !0
+    }, more)] : []],
+    height: rowsIn(said) + (more ? rowsIn(more) : 0)
+  };
+}, rule = ({ Box, Text }, height) => /* @__PURE__ */ h(Box, {
+  flexShrink: 0
+}, /* @__PURE__ */ h(Text, {
+  color: "subtle"
+}, Array(height).fill("│").join(`
+`))), nestedRows = (els, items, pad) => {
   let { Box, Text } = els;
   return items.flatMap((s) => [
     /* @__PURE__ */ h(Box, {
@@ -15780,7 +15797,7 @@ var breakdownOf = (command) => {
     }, `↳ ${OP[s.joiner]}${s.text}`), /* @__PURE__ */ h(Box, {
       flexDirection: "column",
       paddingLeft: 2
-    }, explanation(Text, s, LEAD[s.joiner]))),
+    }, explanation(Text, s, LEAD[s.joiner]).lines)),
     ...nestedRows(els, s.nested, pad + 2)
   ]);
 }, inputBlock = ({ Box, Text }, body, isFull, pad) => {
@@ -15791,23 +15808,35 @@ var breakdownOf = (command) => {
   }, shown.map((line) => /* @__PURE__ */ h(Text, {
     dimColor: !0,
     wrap: "wrap"
-  }, `│ ${line}`)), hidden > 0 && /* @__PURE__ */ h(Text, {
+  }, `┆ ${line}`)), hidden > 0 && /* @__PURE__ */ h(Text, {
     dimColor: !0
-  }, `│ … ${hidden} more lines`));
-}, LEADING_OPERATOR = /^(\s*)(?:&&|\|\|)\s+/, annotated = (els, { width, isFullWindow }, rows, ai, { skipped, isFull }) => {
+  }, `┆ … ${hidden} more lines`));
+}, LEADING_OPERATOR = /^(\s*)(?:&&|\|\|)\s+/, annotated = (els, { width, isFullWindow, isTerminal }, rows, ai, { skipped, isFull }) => {
   let { Box, Text, Code } = els, stepped = rows.flatMap((r) => r.step ? [r.step] : []), separators = separatorsOf(stepped), order = places(stepped, (_, i) => i >= skipped && !separators[i]), digits = Math.max(0, ...order.map((p) => String(p.number ?? "").length)), gutter = digits > 0 ? digits + CODE_TEXT_GAP : 0, at = new Map(stepped.map((step, k) => [step, k])), isCommand = (r) => r.step !== null && at.get(r.step) >= skipped && !separators[at.get(r.step)], codes = rows.map((r) => r.code), opening = skipped > 0 ? rows.findIndex(isCommand) : -1;
   if (opening >= 0)
     codes[opening] = codes[opening].replace(LEADING_OPERATOR, "$1");
-  let fullWidth = width - 4 - gutter, longest = Math.max(0, ...rows.map((r, i) => r.input || r.step !== null && !isCommand(r) ? 0 : codes[i].length)), codeWidth = Math.min(longest, Math.floor((fullWidth - CODE_TEXT_GAP) * CODE_SHARE)), isWide = isFullWindow || fullWidth - CODE_TEXT_GAP - codeWidth >= MIN_TEXT, out = [], bare = [], input = [], isFolded = !1, flush = () => {
-    if (bare.length > 0)
-      out.push(/* @__PURE__ */ h(Box, {
+  let fullWidth = width - 4 - gutter, between = isTerminal ? RULED_GAP : CODE_TEXT_GAP, longest = Math.max(0, ...rows.map((r, i) => r.input || r.step !== null && !isCommand(r) ? 0 : codes[i].length)), codeWidth = Math.min(longest, Math.floor((fullWidth - between) * CODE_SHARE)), isWide = isFullWindow || fullWidth - between - codeWidth >= MIN_TEXT, textWidth = fullWidth - between - codeWidth, inset = gutter > 0 ? gutter + CODE_TEXT_GAP : 5, out = [], bare = [], input = [], isFolded = !1, flush = () => {
+    if (bare.length > 0) {
+      let source = bare.map((l) => breakLine(l, fullWidth)).join(`
+`), lines = source.split(`
+`), isBesideRule = isTerminal && isWide && lines.every((line) => line.length <= codeWidth);
+      out.push(isBesideRule ? /* @__PURE__ */ h(Box, {
+        flexDirection: "row",
+        paddingLeft: gutter
+      }, /* @__PURE__ */ h(Box, {
+        width: codeWidth + 1,
+        flexShrink: 0
+      }, /* @__PURE__ */ h(Code, {
+        source,
+        language: "bash"
+      })), rule(els, lines.length)) : /* @__PURE__ */ h(Box, {
         flexDirection: "column",
         paddingLeft: gutter
       }, /* @__PURE__ */ h(Code, {
-        source: bare.map((l) => breakLine(l, fullWidth)).join(`
-`),
+        source,
         language: "bash"
       })));
+    }
     if (input.length > 0)
       out.push(inputBlock(els, input, isFull, gutter));
     isFolded ||= foldLines(input).hidden > 0, bare = [], input = [];
@@ -15840,32 +15869,40 @@ var breakdownOf = (command) => {
       flexShrink: 0
     }, /* @__PURE__ */ h(Text, {
       dimColor: !0
-    }, number === null ? " " : String(number)));
+    }, number === null ? " " : String(number))), source = breakLine(codes[i], isWide ? codeWidth : fullWidth), room = !isTerminal ? 1 / 0 : isWide ? textWidth : width - 4 - inset - 2, { lines, height } = explanation(Text, row.step, lead, said, room);
     if (isWide)
       out.push(/* @__PURE__ */ h(Box, {
         flexDirection: "row",
-        gap: CODE_TEXT_GAP
-      }, marker(digits), /* @__PURE__ */ h(Box, {
+        gap: isTerminal ? 1 : CODE_TEXT_GAP
+      }, marker(isTerminal ? digits + 1 : digits), /* @__PURE__ */ h(Box, {
         width: codeWidth,
         flexShrink: 0
       }, /* @__PURE__ */ h(Code, {
-        source: breakLine(codes[i], codeWidth),
+        source,
         language: "bash"
-      })), /* @__PURE__ */ h(Box, {
+      })), isTerminal && rule(els, Math.max(rowsIn(source), height)), /* @__PURE__ */ h(Box, {
         flexDirection: "column",
         flexGrow: 1,
         flexShrink: 1
-      }, explanation(Text, row.step, lead, said))));
+      }, lines)));
     else
       out.push(/* @__PURE__ */ h(Box, {
         flexDirection: "row"
       }, marker(gutter), /* @__PURE__ */ h(Code, {
-        source: breakLine(codes[i], fullWidth),
+        source,
         language: "bash"
-      })), /* @__PURE__ */ h(Box, {
+      })), isTerminal ? /* @__PURE__ */ h(Box, {
+        flexDirection: "row",
+        gap: 1,
+        paddingLeft: inset
+      }, rule(els, height), /* @__PURE__ */ h(Box, {
         flexDirection: "column",
-        paddingLeft: gutter > 0 ? gutter + CODE_TEXT_GAP : 5
-      }, explanation(Text, row.step, lead, said)));
+        flexGrow: 1,
+        flexShrink: 1
+      }, lines)) : /* @__PURE__ */ h(Box, {
+        flexDirection: "column",
+        paddingLeft: inset
+      }, lines));
     out.push(...nestedRows(els, row.step.nested, gutter + row.code.length - row.code.trimStart().length + 2));
   }
   return flush(), { out, isFolded };
@@ -15875,7 +15912,7 @@ var breakdownOf = (command) => {
   return Object.keys(ai).map(Number).sort((a, b) => a - b).map((i) => /* @__PURE__ */ h(Text, null, /* @__PURE__ */ h(Text, {
     color: "suggestion"
   }, code[i]?.trim() ?? ""), ` — ${ai[i]}`));
-}, AGENT_KEY = "a", agentTypeOf = (labels, agentId) => (labels[agentId] ?? "subagent").split(": ")[0], openAgentLabel = (agentType) => `Open ${agentType}'s conversation`, header = (call, { els, facts, person, actions }) => {
+}, AGENT_KEY = "a", agentTypeOf = (labels, agentId) => (labels[agentId] ?? "subagent").split(": ")[0], openAgentLabel = (agentType) => `Open ${agentType}'s conversation`, header = (call, { els, facts, person, actions }, isWhole = !1) => {
   let { Box, Text, Button } = els, { toggle, openAgent } = actions, time = timeOf(call, facts.now), parts = titleParts(call, facts.cwd), title = joinTitle(parts), agentType = call.agentId ? agentTypeOf(facts.labels, call.agentId) : null, flag = facts.analysis(call.id, call.command).danger, exit = exitOf(call), isSelected = person.isSelected?.(call) === !0, focus = isSelected ? { autoFocus: !0 } : {}, status = [
     /* @__PURE__ */ h(Text, {
       color: TONE[call.status],
@@ -15896,7 +15933,7 @@ var breakdownOf = (command) => {
       flexShrink: 1
     }, /* @__PURE__ */ h(Text, {
       bold: !0,
-      wrap: "truncate-end"
+      wrap: isWhole ? "wrap" : "truncate-end"
     }, parts.dir !== null && /* @__PURE__ */ h(Text, {
       dimColor: !0
     }, `${parts.dir}${PROMPT}`), parts.text)),
@@ -15966,6 +16003,9 @@ var breakdownOf = (command) => {
   }, status, agentType !== null && /* @__PURE__ */ h(Box, {
     flexShrink: 0
   }, tag), what));
+}, rowsOf = (line, width, most) => Math.max(1, Math.ceil(Math.min(plain(line).length, most) / width)), fitting = (lines, rows, cost) => {
+  let used = 0, over = lines.findIndex((line) => (used += cost(line)) > rows);
+  return over === -1 ? lines.length : Math.max(1, over);
 }, separatorsIn = (items) => [...separatorsOf(items).filter((s) => s !== null), ...items.flatMap((s) => separatorsIn(s.nested))], output = (call, { els, layout, facts, person }) => {
   let { Box, Text, Progress } = els, { outputLines } = layout;
   if (call.status === "running")
@@ -15982,19 +16022,26 @@ var breakdownOf = (command) => {
     };
   if (call.status === "denied")
     return { rows: [], isLong: !1 };
-  let out = render2(call.stdout), err = render2(call.stderr), isFull = person.fullIds.includes(call.id), toSpans = spans(els, layout.isFullWindow, ranIn(call, facts.cwd)), separators = separatorsIn(facts.analysis(call.id, call.command).steps), titled = (line) => {
+  let out = render2(call.stdout), err = render2(call.stderr), isFull = person.fullIds.includes(call.id), toSpans = spans(els, ranIn(call, facts.cwd)), separators = separatorsIn(facts.analysis(call.id, call.command).steps), width = layout.width - 4, most = layout.isFullWindow ? 1 / 0 : FOLDED_ROWS * width, cost = (line) => rowsOf(line, width, most), titled = (line) => {
     let separator = separators.find((s) => s.printed === plain(line).trim() && s.title !== "");
-    return separator ? separatorTitle(Text, separator) : toSpans(line);
-  }, rows = [], section = (title, lines, tone) => {
+    return separator ? separatorTitle(Text, separator) : toSpans(isFull ? line : cut(line, most));
+  }, rows = [], isLong = !1, section = (title, lines, tone) => {
     if (lines.length === 0)
       return;
-    let shown = isFull ? lines : lines.slice(-outputLines), hidden = lines.length - shown.length;
     rows.push(/* @__PURE__ */ h(Box, {
       marginTop: 1
     }, /* @__PURE__ */ h(Text, {
       color: tone,
       dimColor: !tone
-    }, `${title} · ${lines.length} line${lines.length === 1 ? "" : "s"}${hidden > 0 ? `, last ${shown.length}` : ""}`))), rows.push(...shown.map(titled));
+    }, `${title} · ${lines.length} line${lines.length === 1 ? "" : "s"}`)));
+    let headRows = Math.floor(outputLines / 3), head = fitting(lines, headRows, cost), tail = fitting([...lines].reverse(), outputLines - headRows, cost), leftOut = lines.length - head - tail, isFolded = leftOut > 1;
+    if (isLong ||= isFolded || lines.some((line) => plain(line).length > most), isFull || !isFolded) {
+      rows.push(...lines.map(titled));
+      return;
+    }
+    rows.push(...lines.slice(0, head).map(titled)), rows.push(/* @__PURE__ */ h(Text, {
+      dimColor: !0
+    }, `… ${leftOut} more lines …`)), rows.push(...lines.slice(-tail).map(titled));
   };
   if (out.fullScreen && out.fullScreen.length > 0)
     section("Last full-screen frame", out.fullScreen);
@@ -16004,10 +16051,9 @@ var breakdownOf = (command) => {
     }, /* @__PURE__ */ h(Text, {
       dimColor: !0
     }, "No output.")));
-  let longest = Math.max(out.lines.length, err.lines.length, out.fullScreen?.length ?? 0);
-  return { rows, isLong: longest > outputLines };
-}, moreButton = (call, { els: { Button }, layout, person, actions }, isLong) => {
-  let isFull = person.fullIds.includes(call.id), folded = isLong ? `Last ${layout.outputLines} lines` : "Fold input", unfolded = isLong ? "Full output" : "Full input";
+  return { rows, isLong };
+}, moreButton = (call, { els: { Button }, person, actions }, isLong) => {
+  let isFull = person.fullIds.includes(call.id), folded = isLong ? "Fold output" : "Fold input", unfolded = isLong ? "Full output" : "Full input";
   return /* @__PURE__ */ h(Button, {
     key: `full-${call.id}`,
     label: isFull ? folded : unfolded,
@@ -16042,7 +16088,7 @@ var breakdownOf = (command) => {
     borderColor: TONE[call.status],
     paddingX: 1,
     hover: { scope: scope(call.id), borderColor: "claude" }
-  }, header(call, ctx), facts.askingIds.includes(call.id) && /* @__PURE__ */ h(Text, {
+  }, header(call, ctx, !0), facts.askingIds.includes(call.id) && /* @__PURE__ */ h(Text, {
     dimColor: !0
   }, "✦ asking Haiku…"), call.agentId !== null && /* @__PURE__ */ h(Text, {
     color: "suggestion",
@@ -16124,7 +16170,7 @@ var withDefaults = (state) => {
   return;
 }, isOpenInState = ({ calls, flippedIds }) => isOpenIn(calls, flippedIds), screen = (state, { columns, now, selectedId, act = ignore }) => pane({
   els: elements,
-  layout: { width: columns, isFullWindow: !1, outputLines: state.outputLines },
+  layout: { width: columns, isFullWindow: !1, outputLines: state.outputLines, isTerminal: !0 },
   facts: { analysis, cwd: state.cwd, now, labels: state.agents, viewAgent: state.view.agentId, askingIds: [] },
   person: { isOpen: isOpenInState(state), fullIds: state.fullIds, ...selectedId === void 0 ? {} : { selectedId } },
   actions: {
@@ -16412,7 +16458,7 @@ var SIDE_BY_SIDE = 120, LEFT_SHARE = 0.55, LEFT_MOST = 96, NUMBER_WIDTH = 4, WHE
     call.agentId === null ? "" : `⑂ ${state.agents[call.agentId] ?? "subagent"}`
   ].filter((line) => line !== ""), printed = output(call, {
     els: elements,
-    layout: { isFullWindow: !0, outputLines: Number.MAX_SAFE_INTEGER },
+    layout: { width: inner, isFullWindow: !0, outputLines: Number.MAX_SAFE_INTEGER },
     facts: { analysis: analysis2, cwd: state.cwd },
     person: { fullIds: [call.id] }
   }).rows;
