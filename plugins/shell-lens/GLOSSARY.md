@@ -16,6 +16,10 @@ _Avoid_: external pane, side pane, block (Rex's word), window
 The program that runs in the terminal pane and draws the commands.
 _Avoid_: client, renderer
 
+**Large view**:
+One command shown over the multiplexer's window, in words and code beside what it printed, until the person closes it. Opened from the terminal pane, where the multiplexer can.
+_Avoid_: float, overlay, popup, expanded card (a card opened in a pane)
+
 **Multiplexer**:
 The terminal program that holds Claude Code's pane and can open the terminal pane beside it: Rex, Herdr or tmux.
 _Avoid_: host, terminal

@@ -807,3 +807,40 @@ test('with an offer above the prompt, Ctrl+X Tab still goes to the terminal pane
   expect(rexRuns(world).at(-1)).toEqual(['rex', 'focus', SPLIT])
   await offered.unmount()
 })
+
+const HERE = JSON.stringify({ session_id: 'session:01a2', block: { window_id: 'window:01a2' } })
+
+test('a card asked large opens in a floating pane of Claude Code\'s window, its whole output sent', TERMINAL, async ($, on) => {
+  const long = 'x'.repeat(20_000)
+  const { clock, world } = setUp(on, { output: { stdout: long, stderr: '' } })
+  world.lookup = () => ok(HERE)
+  await start($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  await clock.advance(100)
+  const [call] = world.states().at(-1)!.calls
+  expect(world.states().at(-1)!.canExpand).toBe(true)
+  expect(call!.stdout).toHaveLength(16_000)
+
+  world.press({ kind: 'expand', id: call!.id })
+  await clock.settle()
+  const made = rexRuns(world).find(r => r[1] === 'api')!
+  expect(made.slice(0, 6)).toEqual(['rex', 'api', 'call', '-s', 'session:01a2', 'session.new_layer'])
+  expect(JSON.parse(made[6]!)).toMatchObject({
+    window_id: 'window:01a2',
+    focus: true,
+    layout: { block: { options: { shell: 'none', cwd: DATA, command: [NODE, VIEWER, SOCKET, call!.id] } } },
+  })
+  expect(world.states().at(-1)!.calls[0]!.stdout).toHaveLength(20_000)
+})
+
+test('a large view Rex does not open is said in the pane', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build the app' })
+  await clock.advance(100)
+
+  world.press({ kind: 'expand', id: world.states().at(-1)!.calls[0]!.id })
+  await clock.settle()
+  expect(world.states().at(-1)!.notice?.text).toBe('The large view did not open.')
+  expect(rexRuns(world).some(r => r[1] === 'api')).toBe(false)
+})

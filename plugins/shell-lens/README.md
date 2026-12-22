@@ -43,6 +43,16 @@ The pane lists the last 40 commands, newest first. The newest is open as a card;
 - File paths (`src/app.ts:12:3`, `./lib/x.js`, `/tmp/out`) are links that open the file at its top. Relative paths are read from the session's folder.
 - A running command shows a spinner. Its output arrives when it ends: Claude Code gives a mod no stream of a foreground command. A background command's output file is read every 2 seconds, for up to 30 minutes.
 
+### Large view
+
+In a terminal pane, **Expand** on an open card, or `e` on a folded row, shows that command alone over Rex's window:
+
+- Each pipeline is said in words, with its code under them.
+- What it printed stands beside them on a wide window, under them on a narrow one. The shorter column stays in sight while the other scrolls.
+- A line at the top says how it went, and warns when a command exited 0 but printed an error.
+
+`↑` `↓` `PgUp` `PgDn` or the wheel scroll, `c` copies the command, `o` shows a long heredoc whole, `q` or `Esc` closes it.
+
 ### Folded rows
 
 Each row has columns: status, time, subagent type (`⑂ Explore`), description, then `exit N` on failure (`exit ?` when the code is unknown) and `▲ DELETE` (or `FORCE`, `REWRITE`, `DISCARD`, `MERGE`) for a destructive command. Press a row to open or fold it.
@@ -133,6 +143,7 @@ What `/shell-lens` prints is for you alone: none of it goes to Claude.
 | `Enter` | Open or fold the row |
 | `c` | Copy the command (says whether it worked) |
 | `o` | Full output and heredocs of the open card, or folded again |
+| `e` | Show the command in the [large view](#large-view) |
 | `x` | Collapse the open card |
 | `a` | On a subagent's row (`⑂`): offer its conversation in Claude Code |
 | `b` | From a subagent's view: offer the main conversation |
@@ -221,7 +232,7 @@ npx tsc -p .
 | `hooks/register.tsx` | The hooks: what each event does, Haiku's requests, and the pane's state. |
 | `hooks/terminal.ts` | The terminal pane: finds a runtime, starts the bridge, opens the pane, sends it the state and reads the person's actions back. |
 | `hooks/hosts/` | The multiplexers the terminal pane opens in (Rex), behind one `Host` interface. |
-| `viewer/` | The viewer, which draws the pane in a terminal pane: `card.tsx` with Ink versions of its elements, built into the committed `viewer/viewer.js`, which is the bridge as well (`src/bridge.ts`, `src/follow.ts`). `src/app.ts` answers the keys and the mouse, `src/scroll.ts` says where they lead, `src/mouse.ts` reads the mouse and `src/press.ts` finds the button under it. |
+| `viewer/` | The viewer, which draws the pane in a terminal pane: `card.tsx` with Ink versions of its elements, built into the committed `viewer/viewer.js`, which is the bridge as well (`src/bridge.ts`, `src/follow.ts`). `src/large.ts` draws the large view from what `src/reading.ts` makes of a command, `src/app.ts` answers the keys and the mouse, `src/scroll.ts` says where they lead, `src/mouse.ts` reads the mouse and `src/press.ts` finds the button under it. |
 
 Two engine rules shape the split, because the engine reads a hooks module before running it:
 

@@ -16072,6 +16072,12 @@ var breakdownOf = (command) => {
     variant: "primary",
     ...person.keys(call, "c"),
     onPress: () => actions.copy(call)
+  }), actions.expand !== void 0 && /* @__PURE__ */ h(Button, {
+    key: `expand-${call.id}`,
+    label: "Expand",
+    dimColor: !0,
+    ...person.keys(call, "e"),
+    onPress: () => actions.expand?.(call)
   }), /* @__PURE__ */ h(Button, {
     key: `fold-${call.id}`,
     label: "Collapse",
@@ -16113,7 +16119,7 @@ var breakdownOf = (command) => {
 var withDefaults = (state) => {
   if (!Array.isArray(state.calls))
     throw Error("no calls list");
-  return { cwd: "/", agents: {}, view: {}, outputLines: 15, now: Date.now(), flippedIds: [], fullIds: [], notice: null, ...state, calls: state.calls };
+  return { cwd: "/", agents: {}, view: {}, outputLines: 15, now: Date.now(), flippedIds: [], fullIds: [], canExpand: !1, notice: null, ...state, calls: state.calls };
 }, analysis = breakdowns(80), ignore = () => {
   return;
 }, isOpenInState = ({ calls, flippedIds }) => isOpenIn(calls, flippedIds), screen = (state, { columns, now, selectedId, act = ignore }) => pane({
@@ -16126,6 +16132,7 @@ var withDefaults = (state) => {
     toggleFull: (id) => act({ kind: "full", id }),
     copy: ({ id }) => act({ kind: "copy", id }),
     openAgent: (agentId) => act({ kind: "agent", agentId }),
+    ...state.canExpand ? { expand: ({ id }) => act({ kind: "expand", id }) } : {},
     back: () => act({ kind: "back" })
   },
   calls: state.calls,
@@ -16199,6 +16206,8 @@ var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to C
       act({ kind: "toggle", id: selected.id });
     else if (letter === "c" && !isOpen(selected))
       act({ kind: "copy", id: selected.id });
+    else if (letter === "e" && state.canExpand && !isOpen(selected))
+      act({ kind: "expand", id: selected.id });
   }, { isActive: hasKeyboard }), useMouse((event) => {
     let { spans, viewHeight } = measured(), place = placeNow();
     if (event.kind === "wheel")
@@ -16213,9 +16222,9 @@ var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to C
   }, { isActive: hasKeyboard });
   let { index, offset } = placeNow(), notice = useNotice(state.notice);
   return $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, $createElement(Box_default, { flexGrow: 1, flexShrink: 1, flexBasis: 0, overflow: "hidden" }, $createElement(KeysContext.Provider, { value: hasKeyboard }, $createElement(PressablesContext.Provider, { value: pressables }, $createElement(ScrollerContext.Provider, { value: { offset, viewport, items } }, screen(state, { columns, now, selectedId: calls[index]?.id, act }))))), $createElement(Box_default, { flexShrink: 0, height: 1 }, $createElement(Text, { dimColor: notice === null, wrap: "truncate-end" }, notice ?? KEY_HINT)));
-}, Live = ({ feed, act }) => {
+}, Live = ({ feed, act, view = App2 }) => {
   let [state, setState] = $useState(null);
-  return $useEffect(() => feed(setState), [feed]), state === null ? $createElement(Text, { dimColor: !0 }, "Waiting for Claude Code…") : $createElement(App2, { state, act });
+  return $useEffect(() => feed(setState), [feed]), state === null ? $createElement(Text, { dimColor: !0 }, "Waiting for Claude Code…") : $createElement(view, { state, act });
 }, drawOnce = (state, columns) => screen(state, { columns, now: state.now });
 
 // viewer/src/bridge.ts
@@ -16241,7 +16250,7 @@ var lineReader = (onLine) => {
 
 // viewer/src/bridge.ts
 var READY = "ready ", CONNECTED = "connected", ACTION = "action ", privateSocketPath = () => join2(mkdtempSync(join2(tmpdir(), "shell-lens-")), "bridge.sock"), bridge = (path, input, output) => {
-  let viewers = /* @__PURE__ */ new Set, latest = null, isEnded = !1, ended = () => {
+  let viewers = /* @__PURE__ */ new Set, pane = null, latest = null, isEnded = !1, ended = () => {
     return;
   }, failed = () => {
     return;
@@ -16257,9 +16266,9 @@ var READY = "ready ", CONNECTED = "connected", ACTION = "action ", privateSocket
       removeFolder(), ended();
     });
   }, server = createServer((viewer) => {
-    if (viewers.add(viewer), viewer.setEncoding("utf8"), viewer.on("data", lineReader((line) => output.write(`${ACTION}${line}
+    if (viewers.add(viewer), pane ??= viewer, viewer.setEncoding("utf8"), viewer.on("data", lineReader((line) => output.write(`${ACTION}${line}
 `))), viewer.on("close", () => {
-      if (viewers.delete(viewer), viewers.size === 0)
+      if (viewers.delete(viewer), viewer === pane)
         end();
     }), viewer.on("error", () => viewer.destroy()), latest !== null)
       viewer.write(latest);
@@ -16307,8 +16316,179 @@ var RETRY_MS = 50, WAIT_MS = 5000, follow = (path, onState, onEnd, waitMs = WAIT
   }
 };
 
+// viewer/src/large.ts
+init_react_production();
+
+// viewer/src/reading.ts
+var LEADING_OPERATOR2 = /^(\s*)(?:&&|\|\|)\s+/, OPENS = /^\s*(for|while|until|if|case|select)\b/, blocksOf = ({ steps, rows }, ai, skipped) => {
+  let lines = rows ?? steps.map((step) => ({ code: foldHeredocs(step.text).code, step })), stepped = lines.flatMap((line) => line.step ? [line.step] : []), separators = separatorsOf(stepped), order = places(stepped, (_, i) => i >= skipped && !separators[i]), blocks = [], k = -1, part = null;
+  for (let [i, line] of lines.entries()) {
+    if (line.input === "body") {
+      part?.input.push(line.code);
+      continue;
+    }
+    if (line.input === "end")
+      continue;
+    if (line.step === null) {
+      let last = blocks.at(-1);
+      if (part !== null && !OPENS.test(line.code))
+        part.code += `
+${line.code}`;
+      else if (last?.kind === "code")
+        last.lines.push(line.code);
+      else
+        blocks.push({ kind: "code", lines: [line.code] });
+      if (OPENS.test(line.code))
+        part = null;
+      continue;
+    }
+    if (k++, part = null, k < skipped)
+      continue;
+    let separator = separators[k];
+    if (separator) {
+      blocks.push({ kind: "title", title: separator.title });
+      continue;
+    }
+    let isFirstShown = skipped > 0 && !blocks.some((b) => b.kind === "pipeline"), said = rows === null ? void 0 : ai?.[i];
+    part = {
+      step: line.step,
+      code: isFirstShown ? line.code.replace(LEADING_OPERATOR2, "$1") : line.code,
+      said: said ?? line.step.what,
+      isHaiku: said !== void 0,
+      input: []
+    };
+    let last = blocks.at(-1);
+    if (line.step.joiner === "pipe" && last?.kind === "pipeline")
+      last.parts.push(part);
+    else
+      blocks.push({ kind: "pipeline", number: order[k].number, lead: order[k].lead.replace(/: $/, ""), parts: [part] });
+  }
+  return blocks;
+}, capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1), headlinesOf = (parts) => parts.some((p) => p.isHaiku) ? parts.map((p) => ({ text: capitalized(p.said), isHaiku: p.isHaiku })) : [{ text: capitalized(parts.map((p) => p.said).join(", then ")), isHaiku: !1 }], REPORTED_ERROR = /^(\w*(Error|Exception):|error:|fatal:|ENOENT\b)/, LIKELY_CAUSE = /error|fail|not found|no such/i, printed = (call) => [...render2(call.stdout).lines, ...render2(call.stderr).lines].map((line) => plain(line).trim()).filter((line) => line !== ""), verdictOf = (call) => {
+  if (call.status === "running")
+    return { color: "warning", text: "◐ Still running" };
+  if (call.status === "denied")
+    return { color: "inactive", text: "⊘ Denied: it never ran" };
+  if (call.status === "background")
+    return { color: "suggestion", text: "↻ Running in the background" };
+  if (call.status === "unknown")
+    return { color: "inactive", text: "? The conversation closed before it ended" };
+  let lines = printed(call);
+  if (call.status === "error") {
+    let why = lines.find((line) => LIKELY_CAUSE.test(line)) ?? lines.at(-1);
+    return { color: "error", text: `✗ Failed${typeof call.exitCode === "number" ? ` (exit ${call.exitCode})` : ""}${why === void 0 ? "" : ` · ${why}`}` };
+  }
+  let reported = lines.find((line) => REPORTED_ERROR.test(line));
+  if (reported !== void 0)
+    return { color: "warning", text: `⚠ Exit 0, but the output reports an error · ${reported}` };
+  let last = lines.at(-1);
+  if (last === void 0)
+    return { color: "success", text: "✓ Worked · printed nothing" };
+  return { color: "success", text: `✓ Worked · ${lines.length} line${lines.length === 1 ? "" : "s"}, last: ${last}` };
+};
+
+// viewer/src/large.ts
+var SIDE_BY_SIDE = 120, LEFT_SHARE = 0.55, LEFT_MOST = 96, NUMBER_WIDTH = 4, WHEEL_ROWS2 = 3, analysis2 = breakdowns(1), Code2 = ({ code }) => $createElement(Text2, { wrap: "wrap" }, ...highlight(code).map((token, i) => $createElement(Text2, { key: i, color: token.color, dimColor: token.dim === !0 }, token.text))), Marked = ({ mark, isDim, children }) => $createElement(Box2, null, $createElement(Box2, { width: 2, flexShrink: 0 }, $createElement(Text2, { dimColor: isDim === !0 }, mark)), $createElement(Box2, { flexGrow: 1, flexShrink: 1 }, children)), Fed = ({ lines, isUnfolded }) => {
+  let { shown, hidden } = isUnfolded ? { shown: lines, hidden: 0 } : foldLines(lines);
+  return $createElement(Box2, { flexDirection: "column" }, ...shown.map((line, i) => $createElement(Marked, { key: i, mark: "┆", isDim: !0 }, $createElement(Text2, { dimColor: !0, wrap: "wrap" }, line))), hidden > 0 ? $createElement(Text2, { dimColor: !0 }, `┆ … ${hidden} more lines`) : null);
+}, Pipeline = ({ block, isUnfolded }) => {
+  let lead = block.lead === "" ? null : `↓ ${block.lead.startsWith("if") ? "only " : ""}${block.lead}`, notes = (part) => [
+    details(part.step) === "" ? null : $createElement(Text2, { dimColor: !0 }, details(part.step)),
+    ...nestedRows(elements, part.step.nested, 0),
+    part.input.length === 0 ? null : $createElement(Fed, { lines: part.input, isUnfolded })
+  ];
+  return $createElement(Box2, { flexDirection: "column", marginBottom: 1 }, lead === null ? null : $createElement(Box2, { paddingLeft: NUMBER_WIDTH }, $createElement(Text2, { color: "warning" }, lead)), $createElement(Box2, null, $createElement(Box2, { width: NUMBER_WIDTH, flexShrink: 0 }, $createElement(Text2, { bold: !0, color: "claude" }, String(block.number ?? "•"))), $createElement(Box2, { flexDirection: "column", flexGrow: 1, flexShrink: 1 }, ...headlinesOf(block.parts).map((line, i) => $createElement(Text2, { key: `said${i}`, bold: !0, wrap: "wrap" }, line.text, line.isHaiku ? $createElement(Text2, { dimColor: !0 }, " ✦") : null)), ...block.parts.map((part, i) => $createElement(Box2, { key: i, flexDirection: "column" }, $createElement(Marked, { mark: "│", isDim: !0 }, $createElement(Code2, { code: part.code.trimEnd() })), $createElement(Box2, { flexDirection: "column", paddingLeft: 2 }, ...notes(part)))))));
+}, Heading = ({ text, gap = 1 }) => $createElement(Box2, { marginBottom: gap }, $createElement(Text2, { dimColor: !0, bold: !0 }, text)), Column = ({ isBeside, offset, viewHeight, width, children }) => {
+  let ref = $useRef(null), [height, setHeight] = $useState(0);
+  $useEffect(() => {
+    if (ref.current)
+      setHeight(measure_element_default(ref.current).height);
+  });
+  let pinned = isBeside && height > 0 ? Math.max(0, offset - Math.max(0, height - viewHeight)) : 0;
+  return $createElement(Box2, { flexDirection: "column", ...!isBeside ? { flexShrink: 0 } : width === void 0 ? { flexGrow: 1, flexShrink: 1 } : { width, flexShrink: 0 } }, $createElement(Box2, { ref, flexDirection: "column", position: "relative", top: pinned }, children));
+}, Page = ({ state, call, columns, now, height, offset, viewHeight, isUnfolded, footer, viewRef, contentRef }) => {
+  let inner = columns - 2, isBeside = inner >= SIDE_BY_SIDE, found = analysis2(call.id, call.command), cds = leadingCds(call.command, ranIn(call, state.cwd)), skipped = found.steps.length > cds.count ? cds.count : 0, blocks = blocksOf(found, call.ai, skipped), verdict = verdictOf(call), about = [
+    skipped > 0 && cds.dir !== null && call.description !== "" ? `in ${cds.dir}` : "",
+    call.agentId === null ? "" : `⑂ ${state.agents[call.agentId] ?? "subagent"}`
+  ].filter((line) => line !== ""), printed = output(call, {
+    els: elements,
+    layout: { isFullWindow: !0, outputLines: Number.MAX_SAFE_INTEGER },
+    facts: { analysis: analysis2, cwd: state.cwd },
+    person: { fullIds: [call.id] }
+  }).rows;
+  return $createElement(Box2, { flexDirection: "column", paddingX: 1, width: columns, ...height === void 0 ? {} : { height } }, $createElement(Box2, { gap: 1, flexShrink: 0 }, $createElement(Text2, { color: TONE[call.status], bold: !0 }, ICON[call.status]), $createElement(Text2, { dimColor: !0 }, timeOf(call, now)), $createElement(Box2, { flexGrow: 1, flexShrink: 1 }, $createElement(Text2, { bold: !0, wrap: "truncate-end" }, joinTitle(titleParts(call, state.cwd)))), found.danger === null ? null : $createElement(Box2, { flexShrink: 0 }, $createElement(Text2, { color: "error", bold: !0 }, `▲ ${found.danger}`))), $createElement(Box2, { flexShrink: 0 }, $createElement(Text2, { color: verdict.color, bold: !0, wrap: "truncate-end" }, verdict.text)), $createElement(Box2, { flexShrink: 0, flexDirection: "column", marginBottom: 1 }, ...about.map((line) => $createElement(Text2, { key: line, dimColor: !0, wrap: "truncate-end" }, line))), $createElement(Box2, {
+    ref: viewRef,
+    flexDirection: "column",
+    overflow: "hidden",
+    contentOffsetY: offset,
+    ...height === void 0 ? {} : { flexGrow: 1, flexShrink: 1, flexBasis: 0 }
+  }, $createElement(Box2, { ref: contentRef, flexDirection: isBeside ? "row" : "column", flexShrink: 0, gap: isBeside ? 3 : 1 }, $createElement(Column, { isBeside, offset, viewHeight, width: isBeside ? Math.min(LEFT_MOST, Math.floor(inner * LEFT_SHARE)) : inner }, $createElement(Heading, { text: "WHAT IT DOES" }), ...blocks.map((block, i) => {
+    if (block.kind === "title")
+      return $createElement(Box2, { key: i, marginBottom: 1, paddingLeft: NUMBER_WIDTH }, separatorTitle(elements.Text, { title: block.title, printed: "" }));
+    if (block.kind === "code")
+      return $createElement(Box2, { key: i, paddingLeft: NUMBER_WIDTH, marginBottom: 1 }, $createElement(Text2, { dimColor: !0 }, block.lines.join(`
+`)));
+    return $createElement(Pipeline, { key: i, block, isUnfolded });
+  }), found.rows === null && call.ai !== null ? $createElement(Box2, { flexDirection: "column" }, $createElement(Text2, { dimColor: !0 }, "Explained by Haiku"), ...haikuLinesApart(elements.Text, call.command, call.ai)) : null), $createElement(Column, { isBeside, offset, viewHeight }, $createElement(Heading, { text: "WHAT IT PRINTED", gap: 0 }), ...printed, call.note === "" ? null : $createElement(Box2, { marginTop: 1 }, $createElement(Text2, { color: "warning", wrap: "wrap" }, call.note))))), footer);
+}, Gone = () => $createElement(Text2, { dimColor: !0 }, " This command is no longer kept. q closes the view."), isFolding = (call) => blocksOf(analysis2(call.id, call.command), null, 0).some((b) => b.kind === "pipeline" && b.parts.some((p) => foldLines(p.input).hidden > 0)), LargeView = ({ state, id, act }) => {
+  let { columns, rows } = use_window_size_default(), { exit } = useApp(), { isRawModeSupported: hasKeyboard } = use_stdin_default(), call = state.calls.find((c) => c.id === id), [receivedAt, setReceivedAt] = $useState(() => Date.now());
+  $useEffect(() => setReceivedAt(Date.now()), [state]);
+  let [, setTick] = $useState(0), isRunning = call?.status === "running";
+  $useEffect(() => {
+    if (!isRunning)
+      return;
+    let timer = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [isRunning]);
+  let viewRef = $useRef(null), contentRef = $useRef(null), [offset, setOffset] = $useState(0), [viewHeight, setViewHeight] = $useState(0), [below, setBelow] = $useState(0), [isUnfolded, setUnfolded] = $useState(!1), hidden = () => viewRef.current && contentRef.current ? Math.max(0, measure_element_default(contentRef.current).height - measure_element_default(viewRef.current).height) : 0;
+  $useEffect(() => {
+    if (viewRef.current)
+      setViewHeight(measure_element_default(viewRef.current).height);
+    if (offset > hidden())
+      setOffset(hidden());
+    setBelow(Math.max(0, hidden() - offset));
+  });
+  let scroll = (by) => setOffset((o) => Math.max(0, Math.min(o + by, hidden()))), page = () => Math.max(1, viewHeight - 1);
+  use_input_default((input, key) => {
+    if (key.eventType === "release")
+      return;
+    let letter = key.ctrl || key.meta ? "" : input.toLowerCase();
+    if (key.escape || letter === "q")
+      exit();
+    else if (key.upArrow)
+      scroll(-1);
+    else if (key.downArrow)
+      scroll(1);
+    else if (key.pageUp)
+      scroll(-page());
+    else if (key.pageDown)
+      scroll(page());
+    else if (letter === "c")
+      act({ kind: "copy", id });
+    else if (letter === "o")
+      setUnfolded((u) => !u);
+  }, { isActive: hasKeyboard }), useMouse((event) => {
+    if (event.kind === "wheel")
+      scroll(event.direction * WHEEL_ROWS2);
+  }, { isActive: hasKeyboard });
+  let notice = useNotice(state.notice);
+  if (call === void 0)
+    return $createElement(Gone);
+  let keys = `↑ ↓ PgUp PgDn: scroll · c: copy command${isFolding(call) ? ` · o: ${isUnfolded ? "fold" : "full"} input` : ""} · q or Esc: close`, footer = $createElement(Box2, { flexShrink: 0, height: 1, gap: 2 }, $createElement(Box2, { flexShrink: 1 }, $createElement(Text2, { dimColor: notice === null, wrap: "truncate-end" }, notice ?? keys)), below > 0 ? $createElement(Box2, { flexShrink: 0 }, $createElement(Text2, { color: "warning" }, `↓ ${below} more`)) : null), now = state.now + Math.max(0, Date.now() - receivedAt);
+  return $createElement(Page, { state, call, columns, now, height: rows, offset, viewHeight, isUnfolded, footer, viewRef, contentRef });
+}, drawLargeOnce = (state, id, columns) => {
+  let call = state.calls.find((c) => c.id === id);
+  if (call === void 0)
+    return $createElement(Gone);
+  return $createElement(Page, { state, call, columns, now: state.now, offset: 0, viewHeight: 0, isUnfolded: !1, footer: null });
+};
+
 // viewer/src/main.ts
-var USAGE = ["Usage: viewer.js <state.json>   draw a state", "       viewer.js <socket>       draw each state the bridge sends", "       viewer.js --bridge           relay states, saying on which socket"].join(`
+var USAGE = [
+  "Usage: viewer.js <state.json> [call id]   draw a state, or one of its commands large",
+  "       viewer.js <socket> [call id]       the same, for each state the bridge sends",
+  "       viewer.js --bridge                 relay states, saying on which socket"
+].join(`
 `), DEFAULT_COLUMNS = 80, readState = (path) => {
   try {
     return withDefaults(JSON.parse(readFileSync2(path, "utf8")));
@@ -16323,7 +16503,7 @@ var USAGE = ["Usage: viewer.js <state.json>   draw a state", "       viewer.js <
   }
 }, fail = (message) => (process.stderr.write(`${message}
 ${USAGE}
-`), 1), columnsWhenPiped = () => Number(process.env.COLUMNS) || DEFAULT_COLUMNS, runBridge = () => {
+`), 1), columnsWhenPiped = () => Number(process.env.COLUMNS) || DEFAULT_COLUMNS, drawing = (state, columns, id) => id === void 0 ? drawOnce(state, columns) : drawLargeOnce(state, id, columns), runBridge = () => {
   let path = privateSocketPath(), { closed, end } = bridge(path, process.stdin, process.stdout);
   for (let signal of ["SIGTERM", "SIGHUP", "SIGINT"])
     process.on(signal, end);
@@ -16331,10 +16511,10 @@ ${USAGE}
     process.stderr.write(`${path}: ${error instanceof Error ? error.message : String(error)}
 `), process.exit(1);
   });
-}, runLive = (path) => {
+}, runLive = (path, id) => {
   if (!process.stdout.isTTY) {
     let columns = columnsWhenPiped();
-    follow(path, (state) => process.stdout.write(`${render_to_string_default(drawOnce(state, columns), { columns })}
+    follow(path, (state) => process.stdout.write(`${render_to_string_default(drawing(state, columns, id), { columns })}
 `), () => process.exit(0));
     return;
   }
@@ -16342,17 +16522,17 @@ ${USAGE}
     return;
   }, app = render_default($createElement(Live, { feed: (draw) => {
     send = follow(path, draw, () => app.unmount());
-  }, act: (action) => send(action) }), { alternateScreen: !0 });
+  }, act: (action) => send(action), ...id === void 0 ? {} : { view: (props) => $createElement(LargeView, { ...props, id }) } }), { alternateScreen: !0 });
   app.waitUntilExit().finally(() => process.exit(0));
 }, main = (args) => {
-  let [first] = args;
+  let [first, id] = args;
   if (first === void 0 || first === "--help")
     return process.stderr.write(`${USAGE}
 `), first === void 0 ? 2 : 0;
   if (first === "--bridge")
     return runBridge(), null;
   if (!isFile(first))
-    return runLive(first), null;
+    return runLive(first, id), null;
   let state;
   try {
     state = readState(first);
@@ -16361,12 +16541,15 @@ ${USAGE}
   }
   if (!process.stdout.isTTY) {
     let columns = columnsWhenPiped();
-    return process.stdout.write(`${render_to_string_default(drawOnce(state, columns), { columns })}
+    return process.stdout.write(`${render_to_string_default(drawing(state, columns, id), { columns })}
 `), 0;
   }
-  return render_default($createElement(App2, { state, act: () => {
+  let shown = id === void 0 ? $createElement(App2, { state, act: () => {
     return;
-  } }), { alternateScreen: !0 }), null;
+  } }) : $createElement(LargeView, { state, id, act: () => {
+    return;
+  } });
+  return render_default(shown, { alternateScreen: !0 }), null;
 }, code = main(process.argv.slice(2));
 if (code !== null)
   process.exitCode = code;

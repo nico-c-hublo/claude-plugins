@@ -18,4 +18,7 @@ export type Host = {
   // Over the multiplexer's whole window, with the keyboard, until Claude Code's pane is focused.
   zoom: (paneId: string) => Promise<boolean>
   focusClaude: () => Promise<boolean>
+  // Shows a temporary large view running `argv` in `cwd`, with the keyboard; it goes away when the
+  // program ends. Absent where the multiplexer has no such view.
+  expand?: (argv: string[], cwd: string) => Promise<boolean>
 }

@@ -57,7 +57,7 @@ const ScrollBox = ({ children, ...rest }: Props) => {
 }
 
 // Ink has no hover, and no scrolling of its own.
-const Box = ({ hover, overflowX, overflowY, mono, blur, anchor, borderColor, backgroundColor, children, ...rest }: Props) =>
+export const Box = ({ hover, overflowX, overflowY, mono, blur, anchor, borderColor, backgroundColor, children, ...rest }: Props) =>
   el(
     (overflowY === 'scroll' ? ScrollBox : InkBox) as typeof InkBox,
     {
@@ -82,7 +82,7 @@ const WRAPS: Record<string, NonNullable<InkTextProps['wrap']>> = {
   clip: 'truncate-end',
 }
 
-const Text = ({ hover, size, weight, mono, tabular, dir, maxLines, color, backgroundColor, wrap, children, ...rest }: Props) =>
+export const Text = ({ hover, size, weight, mono, tabular, dir, maxLines, color, backgroundColor, wrap, children, ...rest }: Props) =>
   el(
     InkText,
     {

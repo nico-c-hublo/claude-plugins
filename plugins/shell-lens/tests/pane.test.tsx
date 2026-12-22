@@ -1533,3 +1533,14 @@ test('Copy command is the open card’s main button', async ($, on) => {
   expect((copy.props as { variant?: string }).variant).toBe('primary')
   await ui.unmount()
 })
+
+test('the in-app pane has no Expand button: only a multiplexer shows a command large', async ($, on) => {
+  const { ids } = setUp(on, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'Show the files' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: `copy-${ids[0]}` })).toBeTruthy()
+  expect(await ui.find({ key: `expand-${ids[0]}` })).toBeFalsy()
+  await ui.unmount()
+})

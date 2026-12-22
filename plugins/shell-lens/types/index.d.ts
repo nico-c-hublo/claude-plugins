@@ -45,13 +45,15 @@ export type ViewerState = {
   // them, as for the in-app pane, so a reload's new viewer opens on the same cards.
   flippedIds: string[]
   fullIds: string[]
+  // Whether the multiplexer can show one command large.
+  canExpand?: boolean
   // What the last action came to, each with a number of its own: the same text twice is said twice.
   notice: { id: number; text: string } | null
 }
 
 // What the person did in the viewer, sent back to the mod, which answers with a new state.
 export type ViewerAction =
-  | { kind: 'toggle' | 'full' | 'copy'; id: string }
+  | { kind: 'toggle' | 'full' | 'copy' | 'expand'; id: string }
   | { kind: 'agent'; agentId: string }
   | { kind: 'back' | 'leave' }
 

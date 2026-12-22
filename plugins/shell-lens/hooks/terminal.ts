@@ -27,6 +27,8 @@ export type TerminalPane = {
   focus: () => Promise<boolean>
   zoom: () => Promise<boolean>
   focusClaude: () => Promise<boolean>
+  // Shows one command large, over the panes; false where the multiplexer could not.
+  expand: (callId: string) => Promise<boolean>
   // Resolves once the pane is gone, closed here, by hand or by a failure.
   ended: Promise<void>
 }
@@ -40,9 +42,9 @@ export type TerminalPaneSource = {
 }
 
 // The newest calls come first: what does not fit loses the oldest.
-const encode = (state: ViewerState): string => {
+const encode = (state: ViewerState, whole: Set<string>): string => {
   let calls = state.calls.map(c =>
-    state.fullIds.includes(c.id) ? c : { ...c, stdout: c.stdout.slice(-SENT_OUTPUT), stderr: c.stderr.slice(-SENT_OUTPUT) },
+    state.fullIds.includes(c.id) || whole.has(c.id) ? c : { ...c, stdout: c.stdout.slice(-SENT_OUTPUT), stderr: c.stderr.slice(-SENT_OUTPUT) },
   )
   let text = JSON.stringify({ ...state, calls })
   while (text.length > SENT_MAX && calls.length > 0) {
@@ -107,9 +109,12 @@ async function connect($: $, host: Host, token: Child, viewer: string[], cwd: st
   const ready = await within($, BRIDGE_WITHIN_MS, nextLine())
   if (!ready?.startsWith(READY)) return { reason: 'its bridge did not start' }
 
+  const socket = ready.slice(READY.length)
+  // The large view shows a command's whole output, whatever its card folds.
+  const expanded = new Set<string>()
   let sent = ''
   const send = async () => {
-    const text = encode(await snapshot())
+    const text = encode({ ...(await snapshot()), canExpand: host.expand !== undefined }, expanded)
     if (text === sent) return
     await $.process.send({ token, text: `${text}\n` })
     sent = text
@@ -117,7 +122,7 @@ async function connect($: $, host: Host, token: Child, viewer: string[], cwd: st
   // The bridge keeps it for the viewer, which draws it as soon as it connects.
   await send()
 
-  const paneId = await host.open([...viewer, ready.slice(READY.length)], cwd)
+  const paneId = await host.open([...viewer, socket], cwd)
   if (paneId === null) return { reason: `${host.name} did not open a pane` }
   const closePane = () => host.close(paneId).catch(() => undefined)
   if ((await within($, VIEWER_WITHIN_MS, nextLine())) !== CONNECTED) {
@@ -155,6 +160,12 @@ async function connect($: $, host: Host, token: Child, viewer: string[], cwd: st
     focus: () => host.focus(paneId),
     zoom: () => host.zoom(paneId),
     focusClaude: () => host.focusClaude(),
+    // A second viewer on the same bridge, so the large view follows a command still running.
+    expand: async id => {
+      if (host.expand === undefined) return false
+      expanded.add(id)
+      return host.expand([...viewer, socket, id], cwd)
+    },
     close: async () => {
       isEnded = true
       await $.process.close({ token }).catch(() => undefined)
