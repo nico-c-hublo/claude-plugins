@@ -69,18 +69,18 @@ describe('the fixture', () => {
 })
 
 describe('a multi-line command', () => {
-  // Its longest line is 22 columns; the card's border and padding take 4, the gap 2.
+  // Its longest line is 22 columns; the card's border and padding take 4, the line numbers 3, the gap 2.
   const lineOf = (columns: number) => cardOf(draw(only(ID.multi), columns), 'Rebase on main')
 
   test('keeps each explanation beside its line while 30 columns are left for it', () => {
-    expect(lineOf(58).some(l => /git fetch origin +git fetch: download remote/.test(l))).toBe(true)
+    expect(lineOf(61).some(l => /git fetch origin +download remote/.test(l))).toBe(true)
   })
 
   test('moves the explanations under their line with fewer', () => {
-    const lines = lineOf(57)
-    const at = lines.findIndex(l => /│ git fetch origin +│/.test(l))
+    const lines = lineOf(60)
+    const at = lines.findIndex(l => /│ 1  git fetch origin +│/.test(l))
     expect(at).toBeGreaterThan(-1)
-    expect(lines[at + 1]).toMatch(/│ {6}git fetch: download remote commits/)
+    expect(lines[at + 1]).toMatch(/│ {6}download remote commits/)
   })
 })
 
@@ -133,12 +133,12 @@ const mounted = (node: ReactElement, rows = 60) => {
 
 test('resizing the terminal redraws at the new width', async () => {
   const { stdout, app, last } = live(only(ID.multi))
-  expect(last()).toMatch(/git fetch origin +git fetch: download remote commits/)
+  expect(last()).toMatch(/git fetch origin +download remote commits/)
   stdout.columns = 40
   stdout.emit('resize')
   await new Promise(done => setTimeout(done, 50))
-  expect(last()).not.toMatch(/git fetch origin +git fetch/)
-  expect(last()).toMatch(/│ {6}git fetch: download remote/)
+  expect(last()).not.toMatch(/git fetch origin +download/)
+  expect(last()).toMatch(/│ {6}download remote/)
   app.unmount()
 })
 

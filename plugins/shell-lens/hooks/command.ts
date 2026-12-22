@@ -14,7 +14,7 @@ export const subcommand = (args: string): Subcommand | null => {
 }
 
 const KEYS =
-  'the arrows scroll it, c copies the open command, o shows its full output, x collapses it, b goes back to the main conversation from a subagent view.'
+  'the arrows scroll it, c copies the open command, o shows its full output and heredocs, x collapses it, b goes back to the main conversation from a subagent view.'
 
 const VIEWER_KEYS = [
   'Its keys:',
@@ -22,7 +22,7 @@ const VIEWER_KEYS = [
   '  PgUp PgDn   scroll by a page',
   '  Enter       open or fold the row',
   '  c           copy the command',
-  '  o           show the full output of the open card, or its last lines again',
+  '  o           show the full output and heredocs of the open card, or fold them again',
   '  x           collapse the open card',
   "  a           on a subagent's row: offer its conversation in Claude Code, where 1 opens it",
   '  b           from a subagent view: offer the main conversation the same way',

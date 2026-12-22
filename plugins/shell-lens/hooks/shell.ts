@@ -19,6 +19,8 @@ export type Step = {
   // Null when safe. Nested commands carry their own.
   danger: Danger | null
   nested: Step[]
+  // After then, else, if or !: it runs, or counts, on a condition.
+  isGuarded?: true
 }
 
 type Word = { raw: string; value: string; subs: string[] }
@@ -248,10 +250,15 @@ export const explainScript = (src: string, depth = 0): Step[] => {
   let simple: Simple = { words: [], redirects: [] }
   let pendingNotes: string[] = []
   let i = 0
+  // The variables that hold a temporary folder or file here, and how deep in if, for, while or case.
+  const temps = new Set<string>()
+  let block = 0
 
-  const flush = () => {
+  const flush = (terminator = '') => {
     if (simple.words.length === 0 && simple.redirects.length === 0) return
-    steps.push(explainSimple(simple, joiner, depth, pendingNotes))
+    steps.push(explainSimple(simple, joiner, depth, pendingNotes, temps))
+    const isSure = block === 0 && (joiner === 'first' || joiner === 'then') && terminator !== '&' && !terminator.startsWith('|')
+    noteTemps(temps, simple.words, isSure)
     simple = { words: [], redirects: [] }
     pendingNotes = []
   }
@@ -262,6 +269,8 @@ export const explainScript = (src: string, depth = 0): Step[] => {
       const v = t.word.value
       if (simple.words.length === 0 && v in KEYWORDS) {
         if (KEYWORDS[v]) pendingNotes.push(KEYWORDS[v]!)
+        if (v === 'if' || v === 'while' || v === 'until' || v === 'case') block++
+        else if (v === 'fi' || v === 'done' || v === 'esac') block--
         i++
         continue
       }
@@ -274,6 +283,8 @@ export const explainScript = (src: string, depth = 0): Step[] => {
           while (tokens[j]?.kind === 'word') list.push((tokens[j++] as { word: Word }).word.raw)
         }
         const subs = list.flatMap(w => tokenize(w).flatMap(tk => (tk.kind === 'word' ? tk.word.subs : [])))
+        temps.delete(name)
+        block++
         steps.push({
           depth,
           joiner,
@@ -296,6 +307,8 @@ export const explainScript = (src: string, depth = 0): Step[] => {
       i++
     } else if (t.op === '(' || t.op === '{') {
       flush()
+      // What a group assigns is not followed.
+      temps.clear()
       const close = t.op === '(' ? ')' : '}'
       const { inner, end } = readGroup(tokens, i + 1, t.op, close)
       const text = renderTokens(inner)
@@ -314,7 +327,7 @@ export const explainScript = (src: string, depth = 0): Step[] => {
       joiner = 'then'
       i = end + 1
     } else {
-      flush()
+      flush(t.op)
       if (t.op !== ')' && t.op !== '}') joiner = JOINER[t.op] ?? 'then'
       i++
     }
@@ -336,17 +349,67 @@ const WRAPPERS: Record<string, { explain: string; commandAt: (args: string[]) =>
   time: { explain: 'timing it', commandAt: args => args.findIndex(a => !a.startsWith('-')) },
   nice: { explain: 'at low priority', commandAt: args => args.findIndex(a => !a.startsWith('-') && !/^\d+$/.test(a)) },
   timeout: { explain: 'stopping it after a time limit', commandAt: args => args.findIndex((a, i) => i > 0 && !a.startsWith('-') && /^\D/.test(a)) },
-  command: { explain: 'bypassing aliases and functions', commandAt: args => args.findIndex(a => !a.startsWith('-')) },
+  // With -v or -V, `command` looks its argument up and runs nothing.
+  command: { explain: 'bypassing aliases and functions', commandAt: args => (args.some(a => /^-[pvV]*[vV]/.test(a)) ? -1 : args.findIndex(a => !a.startsWith('-'))) },
   exec: { explain: 'replacing the shell', commandAt: () => 0 },
   caffeinate: { explain: 'keeping the Mac awake', commandAt: args => args.findIndex(a => !a.startsWith('-')) },
 }
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
 
-const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: string[]): Step => {
+const ASSIGN = /^([A-Za-z_]\w*)(\+?)=(.*)$/s
+// These may set a variable anew, to anything.
+const SETTERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly', 'unset', 'read', 'mapfile', 'getopts', 'printf'])
+
+// Literal, under a temp folder, or what mktemp makes there: nothing the shell could point elsewhere.
+const isTempValue = (value: string) =>
+  /^\$\(mktemp( -d)?\)$/.test(value) || (!/[$`]/.test(value.replace(/^\$\{?TMPDIR\}?/, '')) && !redirectDanger(`>${value}/x`))
+
+const noteTemps = (temps: Set<string>, words: Word[], isSure: boolean) => {
+  const [first] = words
+  if (!first) return
+  if (words.every(w => ASSIGN.test(w.raw))) {
+    for (const w of words) {
+      const [, name, plus, value] = ASSIGN.exec(w.value)!
+      if (isSure && plus === '' && isTempValue(value!)) temps.add(name!)
+      else temps.delete(name!)
+    }
+  } else if (first.value === 'eval' || first.value === 'source' || first.value === '.') temps.clear()
+  else if (SETTERS.has(first.value)) for (const w of words.slice(1)) temps.delete(w.value.split(/\+?=/)[0]!)
+}
+
+// Only to judge what a write destroys: a variable known to be temporary reads as a temp path.
+const inTemp = (text: string, temps: Set<string>) =>
+  text.replace(/\$\{?([A-Za-z_]\w*)\}?/g, (all, name: string) => (temps.has(name) ? '/tmp/var' : all))
+
+const INTERPRETERS: Record<string, string> = { python: 'Python', python3: 'Python', node: 'JavaScript', bun: 'JavaScript', ruby: 'Ruby', bash: 'bash', sh: 'shell', zsh: 'zsh' }
+
+const operatorOf = (redirect: string) => REDIRECT.exec(redirect)?.[2]
+const isHeredoc = (redirect: string) => operatorOf(redirect) === '<<' || operatorOf(redirect) === '<<-'
+const writesOutput = (redirect: string) => /^1?(>>|>\||&>>|&>|>(?!&))/.test(redirect)
+
+// A command fed a heredoc, where that says more than its name: the redirections it covers are not
+// noted again.
+const fed = (values: string[], redirects: string[]): { what: string; covered: (redirect: string) => boolean } | null => {
+  if (!redirects.some(isHeredoc)) return null
+  const name = basename(values[0]!)
+  const args = values.slice(1)
+  if (name === 'cat' && args.every(a => a === '-')) {
+    const out = redirects.find(writesOutput)
+    const target = out?.replace(/^1?(>>|>\||&>>|&>|>)/, '')
+    const what =
+      out === undefined ? 'print the text below' : operatorOf(out)?.endsWith('>>') ? `add the text below to the end of ${target}` : `write the text below to ${target}, replacing it`
+    return { what, covered: r => isHeredoc(r) || writesOutput(r) }
+  }
+  const language = INTERPRETERS[name]
+  if (language && (args.includes('-') || args.every(a => a.startsWith('-')))) return { what: `run the ${language} script below`, covered: isHeredoc }
+  return null
+}
+
+const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: string[], temps: Set<string>): Step => {
   const words = simple.words
   const text = [...words.map(w => w.raw), ...simple.redirects].join(' ')
-  const notes = simple.redirects.map(describeRedirect)
+  let redirects = simple.redirects
   const nested: Step[] = []
 
   let k = 0
@@ -361,7 +424,7 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
   if (values.length === 0) {
     parts = { what: assigns.length > 0 ? `set ${assigns.map(a => `$${a}`).join(', ')}` : 'redirect only', flags: [], danger: null }
   } else {
-    parts = describeParts(values)
+    parts = { ...describeParts(values), danger: describeParts(values.map(v => inTemp(v, temps))).danger }
     const name = basename(values[0]!)
     const wrap = WRAPPERS[name]
     if (wrap) {
@@ -399,11 +462,17 @@ const explainSimple = (simple: Simple, joiner: Joiner, depth: number, pre: strin
       nested.unshift(...explainScript(values.slice(1).join(' '), depth + 1))
     }
   }
+  const input = values.length > 0 ? fed(values, redirects) : null
+  if (input) {
+    parts = { ...parts, what: input.what }
+    redirects = redirects.filter(r => !input.covered(r))
+  }
+  const notes = redirects.map(describeRedirect)
   if (assigns.length > 0 && values.length > 0) notes.unshift(`with ${assigns.map(a => `$${a}`).join(', ')} set for this command`)
 
   const what = [...pre, parts.what].join(' ')
-  const stepDanger = simple.redirects.map(redirectDanger).reduce(worstDanger, parts.danger)
-  return { depth, joiner, text, what, flags: parts.flags, explain: explainOf(what, parts.flags), notes, danger: stepDanger, nested }
+  const stepDanger = simple.redirects.map(r => redirectDanger(inTemp(r, temps))).reduce(worstDanger, parts.danger)
+  return { depth, joiner, text, what, flags: parts.flags, explain: explainOf(what, parts.flags), notes, danger: stepDanger, nested, ...(pre.length > 0 ? { isGuarded: true as const } : {}) }
 }
 
 const markSub = (s: Step): Step =>
@@ -540,7 +609,8 @@ export const firstDanger = (steps: Step[]): Uppercase<Danger> | null => {
 
 // One line of the laid-out command and the step it runs; null for a line that runs nothing of its
 // own: a keyword (do, then, fi, done), a comment, a heredoc body.
-export type Row = { code: string; step: Step | null }
+// `input` marks a heredoc: the lines fed to the command, then the tag that ends them.
+export type Row = { code: string; step: Step | null; input?: 'body' | 'end' }
 
 const BARE = new Set(['do', 'then', 'else', 'fi', 'done', 'esac', ';;'])
 const GROUPS = new Set(['(', ')', '{', '}'])
@@ -570,8 +640,9 @@ export const annotate = (src: string): Row[] | null => {
   let heredoc: string | null = null
   for (const code of pretty(src).split('\n')) {
     if (heredoc !== null) {
-      rows.push({ code, step: null })
-      if (code.trim() === heredoc) heredoc = null
+      const isEnd = code.trim() === heredoc
+      rows.push({ code, step: null, input: isEnd ? 'end' : 'body' })
+      if (isEnd) heredoc = null
       continue
     }
     const body = code.trim()
@@ -605,6 +676,74 @@ export const annotate = (src: string): Row[] | null => {
   }
   return k === steps.length ? rows : null
 }
+
+// Past INPUT_FOLD_OVER lines, a heredoc shows its first INPUT_SHOWN.
+const INPUT_SHOWN = 3
+const INPUT_FOLD_OVER = 5
+
+export const foldLines = (body: string[]): { shown: string[]; hidden: number } =>
+  body.length > INPUT_FOLD_OVER ? { shown: body.slice(0, INPUT_SHOWN), hidden: body.length - INPUT_SHOWN } : { shown: body, hidden: 0 }
+
+// For a command shown as written: a heredoc inside a quoted $(…) has no rows of its own.
+export const foldHeredocs = (text: string): { code: string; isFolded: boolean } => {
+  const lines = text.split('\n')
+  const out: string[] = []
+  let isFolded = false
+  for (let i = 0; i < lines.length; i++) {
+    out.push(lines[i]!)
+    const tag = /(?<!<)<<-?(?!<)\s*\\?['"]?([A-Za-z_]\w*)/.exec(lines[i]!)?.[1]
+    if (tag === undefined) continue
+    const end = lines.findIndex((l, j) => j > i && l.trim() === tag)
+    if (end === -1) continue
+    const { shown, hidden } = foldLines(lines.slice(i + 1, end))
+    out.push(...shown, ...(hidden > 0 ? [`… ${hidden} more lines`] : []), lines[end]!)
+    isFolded ||= hidden > 0
+    i = end
+  }
+  return { code: out.join('\n'), isFolded }
+}
+
+export type Place = { number: number | null; lead: string }
+
+// Each pipeline of the command, numbered, with what it waits for. A step that is not shown takes no
+// number.
+export const places = (steps: Step[], isShown: (step: Step, at: number) => boolean): Place[] => {
+  let count = 0
+  const chain = new Set<Joiner>()
+  const out = steps.map((s, i): Place => {
+    if (s.joiner !== 'and' && s.joiner !== 'or' && s.joiner !== 'pipe') chain.clear()
+    if (s.joiner === 'pipe' || !isShown(s, i)) return { number: null, lead: '' }
+    let lead = s.joiner === 'background' ? 'in the background, at once: ' : ''
+    if (count > 0 && (s.joiner === 'and' || s.joiner === 'or')) {
+      chain.add(s.joiner)
+      // Past a mix of && and ||, no single earlier one decides it.
+      lead = `if ${chain.size === 1 ? count : 'that'} ${s.joiner === 'and' ? 'worked' : 'failed'}: `
+    }
+    return { number: ++count, lead }
+  })
+  return count > 1 ? out : out.map(p => ({ number: null, lead: p.lead }))
+}
+
+// An echo that only marks where one part of the output ends.
+export type Separator = { title: string; printed: string }
+
+const SEPARATOR = /^[-=#*]{2,}[ \t]*(.*?)[ \t]*(?:[-=#*]{2,})?$/
+
+const separatorOf = (s: Step, next: Step | undefined): Separator | null => {
+  if (s.notes.length > 0 || s.nested.length > 0) return null
+  // Said on a condition, it tells how things went; piped on, it marks no part of the output.
+  if (s.isGuarded || s.joiner === 'or' || s.joiner === 'pipe' || next?.joiner === 'or' || next?.joiner === 'pipe') return null
+  if (s.joiner === 'and' && next === undefined) return null
+  const [name, ...args] = tokenize(s.text).flatMap(t => (t.kind === 'word' ? [t.word.raw] : []))
+  if (name !== 'echo' && name !== 'printf') return null
+  const said = args.filter(a => !/^-[neE]+$/.test(a))
+  if (said.length !== 1) return null
+  const printed = said[0]!.replace(/^(['"])(.*)\1$/s, '$2').replace(/\\n/g, '').trim()
+  const m = SEPARATOR.exec(printed)
+  return m === null ? null : { title: m[1]!.replace(/:$/, ''), printed }
+}
+
+export const separatorsOf = (steps: Step[]): (Separator | null)[] => steps.map((s, i) => separatorOf(s, steps[i + 1]))
 
 export const details = (s: Step): string => [...s.flags, ...s.notes].map(x => x.replace(': ', ' ')).join(' · ')
 

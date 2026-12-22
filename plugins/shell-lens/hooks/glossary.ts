@@ -99,6 +99,7 @@ const G: Record<string, Entry> = {
   false: { what: 'do nothing, failing' },
   which: { what: 'find where a command lives' },
   type: { what: 'say what a command name is' },
+  command: { what: 'say where a command is found', flags: { '-v': 'print its path', '-V': 'say what it is' } },
   export: { what: 'set an environment variable' },
   source: { what: 'run a file in this shell' },
   '.': { what: 'run a file in this shell' },
@@ -150,11 +151,11 @@ const G: Record<string, Entry> = {
   gh: {
     what: 'GitHub CLI',
     sub: {
-      pr: { what: 'pull requests', sub: { view: { what: 'show a PR' }, create: { what: 'open a PR' }, list: { what: 'list PRs' }, checks: { what: 'show CI checks' }, diff: { what: 'show the PR diff' }, merge: { what: 'merge a PR', danger: 'merge' }, comment: { what: 'comment on a PR' }, checkout: { what: 'check the PR out' }, edit: { what: 'edit a PR' } } },
-      run: { what: 'workflow runs', sub: { list: { what: 'list runs' }, view: { what: 'show a run' }, watch: { what: 'follow a run' }, rerun: { what: 're-run a run' } } },
+      pr: { what: 'work with pull requests', sub: { view: { what: 'show a PR' }, create: { what: 'open a PR' }, list: { what: 'list PRs' }, checks: { what: 'show CI checks' }, diff: { what: 'show the PR diff' }, merge: { what: 'merge a PR', danger: 'merge' }, comment: { what: 'comment on a PR' }, checkout: { what: 'check the PR out' }, edit: { what: 'edit a PR' } } },
+      run: { what: 'work with workflow runs', sub: { list: { what: 'list runs' }, view: { what: 'show a run' }, watch: { what: 'follow a run' }, rerun: { what: 're-run a run' } } },
       api: { what: 'call the GitHub API', flags: { '--jq': 'filter the JSON', '-X': 'method', '-f': 'field', '--paginate': 'all pages' } },
-      issue: { what: 'issues' },
-      repo: { what: 'repositories' },
+      issue: { what: 'work with issues' },
+      repo: { what: 'work with repositories' },
       search: { what: 'search GitHub' },
     },
   },
@@ -265,7 +266,7 @@ export const describeParts = (values: string[]): Parts => {
     if (!sub) break
     entry = sub
     pathDanger = worstDanger(pathDanger, entryDanger(sub, values.slice(i + 1)))
-    label = `${name} ${values.slice(1, i + 1).filter(x => !x.startsWith('-')).join(' ')}: ${sub.what}`
+    label = sub.what
     flagTable = { ...flagTable, ...sub.flags }
   }
   for (const v of values.slice(1)) if (v.startsWith('-') && !flagsSeen.includes(v)) flagsSeen.push(v)

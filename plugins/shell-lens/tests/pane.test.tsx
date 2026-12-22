@@ -62,7 +62,7 @@ test('a finished command shows its description, each line explained, and its out
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /List tracked TypeScript files/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /git ls-files: list tracked files/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^list tracked files$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Steps$/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /Output · 2 lines/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^b\.ts$/ })).toBeTruthy()
@@ -292,6 +292,97 @@ test('a wide pane shows each line of code beside what it does', async ($, on) =>
   await ui.unmount()
 })
 
+test('a leading cd is said once, as the folder, and not as a step', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'cd /repo/apps && ls', description: 'List the apps' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^in apps$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Code', text: /^ls$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Code', text: /cd / })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /^change folder$/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('a cd into the folder the command started in says nothing', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'cd /repo && ls', description: 'List the repo' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^in / })).toBeFalsy()
+  expect(await ui.find({ type: 'Code', text: /cd / })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('pipelines are numbered, and each says what it waits for', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'git fetch && git rebase origin/main; ls | head', description: 'Update the branch' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  for (const n of ['1', '2', '3']) expect(await ui.find({ type: 'Text', text: new RegExp(`^${n}$`) })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^4$/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /^if 1 worked: replay commits onto another base$/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('an echoed separator is a title, in the steps and in the output', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: 'one\n--- the rest:\ntwo\n', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls a; echo "--- the rest:"; ls b', description: 'List both' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.findAll({ type: 'Text', text: /^── the rest ──$/ })).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: /^print text$/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /^--- the rest:$/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('a long heredoc is folded until the full text is asked for', async ($, on) => {
+  const { ids } = setUp(on, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const body = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n')
+  await $.tool.call({ tool: 'Bash', command: `cat > notes.txt <<'EOF'\n${body}\nEOF`, description: 'Write the notes' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^write the text below to notes\.txt, replacing it$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^│ line 3$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^│ line 4$/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /^│ … 7 more lines$/ })).toBeTruthy()
+  expect((await ui.find({ key: `full-${ids[0]}` }))?.props).toMatchObject({ label: 'Full input' })
+  await ui.press({ key: `full-${ids[0]}` })
+  expect(await ui.find({ type: 'Text', text: /^│ line 10$/ })).toBeTruthy()
+  expect((await ui.find({ key: `full-${ids[0]}` }))?.props).toMatchObject({ label: 'Fold input' })
+  await ui.unmount()
+})
+
+test('a heredoc cut short, with no end tag, can still be unfolded', async ($, on) => {
+  const { ids } = setUp(on, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const body = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n')
+  await $.tool.call({ tool: 'Bash', command: `cat > notes.txt <<'EOF'\n${body}`, description: 'Write the notes' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: `full-${ids[0]}` })
+  expect(await ui.find({ type: 'Text', text: /^│ line 10$/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a commit message fed by a heredoc is folded in the code and in the steps', async ($, on) => {
+  setUp(on, () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const body = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n')
+  await $.tool.call({ tool: 'Bash', command: `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`, description: 'Commit' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Code', text: /line 3\n… 7 more lines/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /… 7 more lines/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /line 4/ })).toBeFalsy()
+  await ui.unmount()
+})
+
 test('a command the lines cannot follow falls back to the steps apart', async ($, on) => {
   setUp(on, () => ({ result: { stdout: 'a\n', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -302,7 +393,7 @@ test('a command the lines cannot follow falls back to the steps apart', async ($
   await ui.unmount()
 })
 
-const TODOS = 'cd src && grep -rn TODO . | wc -l'
+const TODOS = 'ls src && grep -rn TODO . | wc -l'
 const ok = () => ({ result: { stdout: '3\n', stderr: '', interrupted: false } })
 
 test("Haiku's answer replaces the glossary's, line by line", async ($, on) => {
@@ -311,12 +402,12 @@ test("Haiku's answer replaces the glossary's, line by line", async ($, on) => {
   await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
   await clock.settle()
 
-  expect(asked[0]).toMatch(/^1: cd src$/m)
+  expect(asked[0]).toMatch(/^1: ls src$/m)
   expect(asked[0]).toMatch(/^2: && grep -rn TODO \.$/m)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /list each TODO/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /^change folder$/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /^list files$/ })).toBeFalsy()
   // Line 3 got no answer: the glossary keeps it, and the flags stay the glossary's.
   expect(await ui.find({ type: 'Text', text: /^count$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /-r in folders, recursively/ })).toBeTruthy()
@@ -356,18 +447,18 @@ test('with the explanation off, the model is not asked', { options: { explain: '
 
   expect(asked).toEqual([])
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^change folder$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^list files$/ })).toBeTruthy()
   await ui.unmount()
 })
 
 test('a wide pane wraps a long line of code in its column rather than cutting it', async ($, on) => {
   setUp(on, () => ({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const long = `cd /Users/someone/projects/${'a-long-folder-name/'.repeat(5)}plugins/shell-lens && ls`
+  const long = `du -sh /Users/someone/projects/${'a-long-folder-name/'.repeat(5)}plugins/shell-lens && ls`
   await $.tool.call({ tool: 'Bash', command: long, description: 'List the plugin' })
 
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120 }, surface: 'terminal' })
-  const code = await ui.find({ type: 'Code', text: /^cd \/Users\/someone\/projects\// })
+  const code = await ui.find({ type: 'Code', text: /^du -sh \/Users\/someone\/projects\// })
   expect(code).toBeTruthy()
   expect(code!.props.wrap).not.toBe('truncate-end')
   // Broken after a slash, to fit its column (55% of the pane less the gap): never mid-word.
@@ -756,12 +847,12 @@ for (const surface of SURFACES) {
     await row.press({ key: `head-${id}` })
     await clock.advance(0)
     expect(await row.find({ type: 'Text', text: /^✦ asking Haiku…$/ })).toBeTruthy()
-    expect(await row.find({ type: 'Text', text: /^change folder$/ })).toBeTruthy()
+    expect(await row.find({ type: 'Text', text: /^list files$/ })).toBeTruthy()
     answer('0: count the TODOs under src\n1: enter the folder')
     await clock.settle()
     expect(await row.find({ type: 'Text', text: /asking Haiku/ })).toBeFalsy()
     expect(await row.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
-    expect(await row.find({ type: 'Text', text: /^change folder$/ })).toBeFalsy()
+    expect(await row.find({ type: 'Text', text: /^list files$/ })).toBeFalsy()
     await row.unmount()
   })
 
@@ -898,10 +989,10 @@ test('other fences, and a shell block still streaming, get no button', async ($,
 const besides = async (ui: { findAll: (q: { type: string }) => Promise<{ props: unknown; text?: string }[]> }) =>
   (await ui.findAll({ type: 'Box' })).filter(b => {
     const p = b.props as { flexDirection?: string; gap?: number }
-    return p.flexDirection === 'row' && p.gap === 2 && /^cd |^&& |^\| /.test(b.text ?? '')
+    return p.flexDirection === 'row' && p.gap === 2 && /^\d?(ls |du |grep |wc |&& |\| )/.test(b.text ?? '')
   })
 
-const LONG = `cd /Users/someone/projects/${'a-long-folder-name/'.repeat(3)}src && grep -rn TODO . | wc -l`
+const LONG = `du -sh /Users/someone/projects/${'a-long-folder-name/'.repeat(3)}src && grep -rn TODO . | wc -l`
 
 for (const surface of SURFACES) {
   for (const [columns, command, isBeside] of [

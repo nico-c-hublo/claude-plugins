@@ -16,6 +16,10 @@ The pane lists the last 40 commands, newest first. The newest is open as a card;
 
 - Syntax-highlighted, one command per line. `&&`, `||` and `|` start the line they join; loop bodies are indented.
 - Each line has a plain-words explanation beside it, or under it when fewer than 30 columns are left. Long lines wrap; they are never cut.
+- A command of several pipelines numbers them, and says what each waits for: `if 1 worked`, `if 2 failed`.
+- A leading `cd` is not a step: the card says `in plugins/shell-lens` when it leads to another folder, and nothing otherwise.
+- An `echo "--- tests"` that marks a part shows as a title, in the steps and in the output. One said on a condition (`&& echo "== OK" || echo "== KO"`) stays a step.
+- A heredoc of more than five lines shows its first three; **Full input** shows the rest.
 - Flags and redirections are listed dim under the explanation: `-r in folders, recursively · 2>/dev/null discard errors`.
 - Nested scripts are explained under their line, one notch in: `$(...)`, backticks, `bash -c '...'`, `xargs CMD`, `find -exec CMD`, and the `timeout`, `env` and `sudo` wrappers.
 - Words that delete or rewrite (`rm`, `git reset --hard`, `push --force`) are in capitals.
@@ -35,7 +39,7 @@ The pane lists the last 40 commands, newest first. The newest is open as a card;
 
 - Replayed through a small terminal emulator, so you see the screen the command left, not raw escape codes: colours kept, a spinner or progress bar at its last frame, a menu at its final selection, a full-screen app at its last frame.
 - When the command succeeds, stderr is shown apart, in red. When it fails, Claude Code returns output and errors as one text, shown together.
-- Long output shows its last lines, with a **Full output** button (the last 64,000 characters).
+- Long output shows its last lines, with a **Full output** button (the last 64,000 characters). The same button unfolds a long heredoc.
 - File paths (`src/app.ts:12:3`, `./lib/x.js`, `/tmp/out`) are links that open the file at its top. Relative paths are read from the session's folder.
 - A running command shows a spinner. Its output arrives when it ends: Claude Code gives a mod no stream of a foreground command. A background command's output file is read every 2 seconds, for up to 30 minutes.
 
@@ -107,7 +111,7 @@ What `/shell-lens` prints is for you alone: none of it goes to Claude.
 | --- | --- |
 | Arrows | Scroll |
 | `c` | Copy the command (says whether it worked) |
-| `o` | Full output, or back to the last lines |
+| `o` | Full output and heredocs, or folded again |
 | `x` | Collapse the card |
 | `b` | Back to the main conversation from a subagent's view |
 | `Esc` | Give the keyboard back |
@@ -128,7 +132,7 @@ What `/shell-lens` prints is for you alone: none of it goes to Claude.
 | `PgUp` `PgDn` | Scroll by a page |
 | `Enter` | Open or fold the row |
 | `c` | Copy the command (says whether it worked) |
-| `o` | Full output of the open card, or back to the last lines |
+| `o` | Full output and heredocs of the open card, or folded again |
 | `x` | Collapse the open card |
 | `a` | On a subagent's row (`⑂`): offer its conversation in Claude Code |
 | `b` | From a subagent's view: offer the main conversation |
@@ -230,5 +234,5 @@ Give its glossary entry (command, sub-command or flag) a `danger`: `delete`, `di
 
 - A flag then takes the form `{ what, danger }`: `'--hard': { what: 'discard all changes', danger: 'discard' }`.
 - When only some uses destroy something, `danger` is a rule over the words that follow: `args => (args.includes('--') ? 'discard' : null)` for `git checkout`.
-- A redirection or `tee` that overwrites a file is a `rewrite`, unless it appends (`>>`, `tee -a`) or writes to a stream (`/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/tty`, `/dev/fd/N`) or a temp folder (`/tmp`, `$TMPDIR`, `/var/folders`).
+- A redirection or `tee` that overwrites a file is a `rewrite`, unless it appends (`>>`, `tee -a`) or writes to a stream (`/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/tty`, `/dev/fd/N`) or a temp folder (`/tmp`, `$TMPDIR`, `/var/folders`), named directly or through a variable the script set to one (`S=/tmp/x; … > $S/log`, `S=$(mktemp -d)`).
 - When a step has more than one danger, the first in the list above wins.

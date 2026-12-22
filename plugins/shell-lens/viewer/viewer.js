@@ -14827,7 +14827,7 @@ var render2 = (input) => {
   while (lines.length > 0 && lines[0].length === 0)
     lines.shift();
   return lines;
-};
+}, plain = (line) => line.map((s) => s.text).join("");
 
 // hooks/glossary.ts
 var DANGERS = ["delete", "discard", "rewrite", "force", "merge"], worstDanger = (a, b) => a === null ? b : b === null ? a : DANGERS.indexOf(a) <= DANGERS.indexOf(b) ? a : b, has2 = (args, ...flags) => args.some((a) => flags.includes(a.split("=")[0]) || flags.some((f) => /^-[A-Za-z]$/.test(f) && /^-[A-Za-z]{2,}$/.test(a) && a.includes(f[1]))), STREAM = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/, TEMP = /^(\/(private\/)?tmp\/|\/(private\/)?var\/folders\/|\$\{?TMPDIR\b)/, harmless = (path) => STREAM.test(path) || TEMP.test(path) && !/(^|\/)\.\.(\/|$)/.test(path), sizesOf = (args) => args.flatMap((a, i) => {
@@ -14894,6 +14894,7 @@ var DANGERS = ["delete", "discard", "rewrite", "force", "merge"], worstDanger = 
   false: { what: "do nothing, failing" },
   which: { what: "find where a command lives" },
   type: { what: "say what a command name is" },
+  command: { what: "say where a command is found", flags: { "-v": "print its path", "-V": "say what it is" } },
   export: { what: "set an environment variable" },
   source: { what: "run a file in this shell" },
   ".": { what: "run a file in this shell" },
@@ -14945,11 +14946,11 @@ var DANGERS = ["delete", "discard", "rewrite", "force", "merge"], worstDanger = 
   gh: {
     what: "GitHub CLI",
     sub: {
-      pr: { what: "pull requests", sub: { view: { what: "show a PR" }, create: { what: "open a PR" }, list: { what: "list PRs" }, checks: { what: "show CI checks" }, diff: { what: "show the PR diff" }, merge: { what: "merge a PR", danger: "merge" }, comment: { what: "comment on a PR" }, checkout: { what: "check the PR out" }, edit: { what: "edit a PR" } } },
-      run: { what: "workflow runs", sub: { list: { what: "list runs" }, view: { what: "show a run" }, watch: { what: "follow a run" }, rerun: { what: "re-run a run" } } },
+      pr: { what: "work with pull requests", sub: { view: { what: "show a PR" }, create: { what: "open a PR" }, list: { what: "list PRs" }, checks: { what: "show CI checks" }, diff: { what: "show the PR diff" }, merge: { what: "merge a PR", danger: "merge" }, comment: { what: "comment on a PR" }, checkout: { what: "check the PR out" }, edit: { what: "edit a PR" } } },
+      run: { what: "work with workflow runs", sub: { list: { what: "list runs" }, view: { what: "show a run" }, watch: { what: "follow a run" }, rerun: { what: "re-run a run" } } },
       api: { what: "call the GitHub API", flags: { "--jq": "filter the JSON", "-X": "method", "-f": "field", "--paginate": "all pages" } },
-      issue: { what: "issues" },
-      repo: { what: "repositories" },
+      issue: { what: "work with issues" },
+      repo: { what: "work with repositories" },
       search: { what: "search GitHub" }
     }
   },
@@ -15044,7 +15045,7 @@ var basename = (cmd) => cmd.slice(cmd.lastIndexOf("/") + 1), REDIRECT = /^(\d*)(
     let sub = entry.sub?.[v];
     if (!sub)
       break;
-    entry = sub, pathDanger = worstDanger(pathDanger, entryDanger(sub, values.slice(i + 1))), label = `${name} ${values.slice(1, i + 1).filter((x) => !x.startsWith("-")).join(" ")}: ${sub.what}`, flagTable = { ...flagTable, ...sub.flags };
+    entry = sub, pathDanger = worstDanger(pathDanger, entryDanger(sub, values.slice(i + 1))), label = sub.what, flagTable = { ...flagTable, ...sub.flags };
   }
   for (let v of values.slice(1))
     if (v.startsWith("-") && !flagsSeen.includes(v))
@@ -15274,10 +15275,12 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
 }, explainScript = (src, depth = 0) => {
   if (depth > MAX_DEPTH)
     return [];
-  let tokens = tokenize3(src), steps = [], joiner = "first", simple = { words: [], redirects: [] }, pendingNotes = [], i = 0, flush = () => {
+  let tokens = tokenize3(src), steps = [], joiner = "first", simple = { words: [], redirects: [] }, pendingNotes = [], i = 0, temps = /* @__PURE__ */ new Set, block = 0, flush = (terminator = "") => {
     if (simple.words.length === 0 && simple.redirects.length === 0)
       return;
-    steps.push(explainSimple(simple, joiner, depth, pendingNotes)), simple = { words: [], redirects: [] }, pendingNotes = [];
+    steps.push(explainSimple(simple, joiner, depth, pendingNotes, temps));
+    let isSure = block === 0 && (joiner === "first" || joiner === "then") && terminator !== "&" && !terminator.startsWith("|");
+    noteTemps(temps, simple.words, isSure), simple = { words: [], redirects: [] }, pendingNotes = [];
   };
   while (i < tokens.length) {
     let t = tokens[i];
@@ -15286,6 +15289,10 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
       if (simple.words.length === 0 && v in KEYWORDS2) {
         if (KEYWORDS2[v])
           pendingNotes.push(KEYWORDS2[v]);
+        if (v === "if" || v === "while" || v === "until" || v === "case")
+          block++;
+        else if (v === "fi" || v === "done" || v === "esac")
+          block--;
         i++;
         continue;
       }
@@ -15297,7 +15304,7 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
             list.push(tokens[j++].word.raw);
         }
         let subs = list.flatMap((w) => tokenize3(w).flatMap((tk) => tk.kind === "word" ? tk.word.subs : []));
-        steps.push({
+        temps.delete(name), block++, steps.push({
           depth,
           joiner,
           text: `for ${name} in ${list.join(" ")}`,
@@ -15314,7 +15321,7 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
     } else if (t.kind === "redir")
       simple.redirects.push(t.target ? `${t.text}${t.target.raw}` : t.text), i++;
     else if (t.op === "(" || t.op === "{") {
-      flush();
+      flush(), temps.clear();
       let close = t.op === "(" ? ")" : "}", { inner, end } = readGroup(tokens, i + 1, t.op, close), text = renderTokens(inner), what = t.op === "(" ? "run these in a subshell (a cd or variable inside stays inside)" : "run these as one group";
       steps.push({
         depth,
@@ -15328,7 +15335,7 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
         nested: explainScript(text, depth + 1)
       }), joiner = "then", i = end + 1;
     } else {
-      if (flush(), t.op !== ")" && t.op !== "}")
+      if (flush(t.op), t.op !== ")" && t.op !== "}")
         joiner = JOINER[t.op] ?? "then";
       i++;
     }
@@ -15342,11 +15349,40 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
   time: { explain: "timing it", commandAt: (args) => args.findIndex((a) => !a.startsWith("-")) },
   nice: { explain: "at low priority", commandAt: (args) => args.findIndex((a) => !a.startsWith("-") && !/^\d+$/.test(a)) },
   timeout: { explain: "stopping it after a time limit", commandAt: (args) => args.findIndex((a, i) => i > 0 && !a.startsWith("-") && /^\D/.test(a)) },
-  command: { explain: "bypassing aliases and functions", commandAt: (args) => args.findIndex((a) => !a.startsWith("-")) },
+  command: { explain: "bypassing aliases and functions", commandAt: (args) => args.some((a) => /^-[pvV]*[vV]/.test(a)) ? -1 : args.findIndex((a) => !a.startsWith("-")) },
   exec: { explain: "replacing the shell", commandAt: () => 0 },
   caffeinate: { explain: "keeping the Mac awake", commandAt: (args) => args.findIndex((a) => !a.startsWith("-")) }
-}, SHELLS = /* @__PURE__ */ new Set(["bash", "sh", "zsh", "dash", "ksh"]), explainSimple = (simple, joiner, depth, pre) => {
-  let words = simple.words, text = [...words.map((w) => w.raw), ...simple.redirects].join(" "), notes = simple.redirects.map(describeRedirect), nested = [], k = 0, assigns = [];
+}, SHELLS = /* @__PURE__ */ new Set(["bash", "sh", "zsh", "dash", "ksh"]), ASSIGN = /^([A-Za-z_]\w*)(\+?)=(.*)$/s, SETTERS = /* @__PURE__ */ new Set(["export", "declare", "typeset", "local", "readonly", "unset", "read", "mapfile", "getopts", "printf"]), isTempValue = (value) => /^\$\(mktemp( -d)?\)$/.test(value) || !/[$`]/.test(value.replace(/^\$\{?TMPDIR\}?/, "")) && !redirectDanger(`>${value}/x`), noteTemps = (temps, words, isSure) => {
+  let [first] = words;
+  if (!first)
+    return;
+  if (words.every((w) => ASSIGN.test(w.raw)))
+    for (let w of words) {
+      let [, name, plus, value] = ASSIGN.exec(w.value);
+      if (isSure && plus === "" && isTempValue(value))
+        temps.add(name);
+      else
+        temps.delete(name);
+    }
+  else if (first.value === "eval" || first.value === "source" || first.value === ".")
+    temps.clear();
+  else if (SETTERS.has(first.value))
+    for (let w of words.slice(1))
+      temps.delete(w.value.split(/\+?=/)[0]);
+}, inTemp = (text, temps) => text.replace(/\$\{?([A-Za-z_]\w*)\}?/g, (all, name) => temps.has(name) ? "/tmp/var" : all), INTERPRETERS = { python: "Python", python3: "Python", node: "JavaScript", bun: "JavaScript", ruby: "Ruby", bash: "bash", sh: "shell", zsh: "zsh" }, operatorOf = (redirect) => REDIRECT.exec(redirect)?.[2], isHeredoc = (redirect) => operatorOf(redirect) === "<<" || operatorOf(redirect) === "<<-", writesOutput = (redirect) => /^1?(>>|>\||&>>|&>|>(?!&))/.test(redirect), fed = (values, redirects) => {
+  if (!redirects.some(isHeredoc))
+    return null;
+  let name = basename(values[0]), args = values.slice(1);
+  if (name === "cat" && args.every((a) => a === "-")) {
+    let out = redirects.find(writesOutput), target = out?.replace(/^1?(>>|>\||&>>|&>|>)/, "");
+    return { what: out === void 0 ? "print the text below" : operatorOf(out)?.endsWith(">>") ? `add the text below to the end of ${target}` : `write the text below to ${target}, replacing it`, covered: (r) => isHeredoc(r) || writesOutput(r) };
+  }
+  let language = INTERPRETERS[name];
+  if (language && (args.includes("-") || args.every((a) => a.startsWith("-"))))
+    return { what: `run the ${language} script below`, covered: isHeredoc };
+  return null;
+}, explainSimple = (simple, joiner, depth, pre, temps) => {
+  let words = simple.words, text = [...words.map((w) => w.raw), ...simple.redirects].join(" "), redirects = simple.redirects, nested = [], k = 0, assigns = [];
   while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k].raw))
     assigns.push(words[k++].raw.split("=")[0]);
   for (let w of words)
@@ -15356,7 +15392,7 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
   if (values.length === 0)
     parts = { what: assigns.length > 0 ? `set ${assigns.map((a) => `$${a}`).join(", ")}` : "redirect only", flags: [], danger: null };
   else {
-    parts = describeParts(values);
+    parts = { ...describeParts(values), danger: describeParts(values.map((v) => inTemp(v, temps))).danger };
     let name = basename(values[0]), wrap = WRAPPERS[name];
     if (wrap) {
       let at = wrap.commandAt(values.slice(1));
@@ -15385,10 +15421,14 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
     } else if (name === "eval")
       nested.unshift(...explainScript(values.slice(1).join(" "), depth + 1));
   }
+  let input = values.length > 0 ? fed(values, redirects) : null;
+  if (input)
+    parts = { ...parts, what: input.what }, redirects = redirects.filter((r) => !input.covered(r));
+  let notes = redirects.map(describeRedirect);
   if (assigns.length > 0 && values.length > 0)
     notes.unshift(`with ${assigns.map((a) => `$${a}`).join(", ")} set for this command`);
-  let what = [...pre, parts.what].join(" "), stepDanger = simple.redirects.map(redirectDanger).reduce(worstDanger, parts.danger);
-  return { depth, joiner, text, what, flags: parts.flags, explain: explainOf(what, parts.flags), notes, danger: stepDanger, nested };
+  let what = [...pre, parts.what].join(" "), stepDanger = simple.redirects.map((r) => redirectDanger(inTemp(r, temps))).reduce(worstDanger, parts.danger);
+  return { depth, joiner, text, what, flags: parts.flags, explain: explainOf(what, parts.flags), notes, danger: stepDanger, nested, ...pre.length > 0 ? { isGuarded: !0 } : {} };
 }, markSub = (s) => s.joiner === "first" ? withWhat(s, `${s.what}, used in place of $(…)`) : s, xargsCommandAt = (values) => {
   let withArg = /* @__PURE__ */ new Set(["-I", "-n", "-P", "-L", "-d", "-s", "-E", "-a"]);
   for (let i = 1;i < values.length; i++) {
@@ -15507,7 +15547,8 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
   for (let code of pretty(src).split(`
 `)) {
     if (heredoc !== null) {
-      if (rows.push({ code, step: null }), code.trim() === heredoc)
+      let isEnd = code.trim() === heredoc;
+      if (rows.push({ code, step: null, input: isEnd ? "end" : "body" }), isEnd)
         heredoc = null;
       continue;
     }
@@ -15542,7 +15583,50 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
       heredoc = opener.target.value;
   }
   return k === steps.length ? rows : null;
-}, details = (s) => [...s.flags, ...s.notes].map((x) => x.replace(": ", " ")).join(" · "), breakLine = (line, width) => {
+}, INPUT_SHOWN = 3, INPUT_FOLD_OVER = 5, foldLines = (body) => body.length > INPUT_FOLD_OVER ? { shown: body.slice(0, INPUT_SHOWN), hidden: body.length - INPUT_SHOWN } : { shown: body, hidden: 0 }, foldHeredocs = (text) => {
+  let lines = text.split(`
+`), out = [], isFolded = !1;
+  for (let i = 0;i < lines.length; i++) {
+    out.push(lines[i]);
+    let tag = /(?<!<)<<-?(?!<)\s*\\?['"]?([A-Za-z_]\w*)/.exec(lines[i])?.[1];
+    if (tag === void 0)
+      continue;
+    let end = lines.findIndex((l, j) => j > i && l.trim() === tag);
+    if (end === -1)
+      continue;
+    let { shown, hidden } = foldLines(lines.slice(i + 1, end));
+    out.push(...shown, ...hidden > 0 ? [`… ${hidden} more lines`] : [], lines[end]), isFolded ||= hidden > 0, i = end;
+  }
+  return { code: out.join(`
+`), isFolded };
+}, places = (steps, isShown) => {
+  let count = 0, chain = /* @__PURE__ */ new Set, out = steps.map((s, i) => {
+    if (s.joiner !== "and" && s.joiner !== "or" && s.joiner !== "pipe")
+      chain.clear();
+    if (s.joiner === "pipe" || !isShown(s, i))
+      return { number: null, lead: "" };
+    let lead = s.joiner === "background" ? "in the background, at once: " : "";
+    if (count > 0 && (s.joiner === "and" || s.joiner === "or"))
+      chain.add(s.joiner), lead = `if ${chain.size === 1 ? count : "that"} ${s.joiner === "and" ? "worked" : "failed"}: `;
+    return { number: ++count, lead };
+  });
+  return count > 1 ? out : out.map((p) => ({ number: null, lead: p.lead }));
+}, SEPARATOR = /^[-=#*]{2,}[ \t]*(.*?)[ \t]*(?:[-=#*]{2,})?$/, separatorOf = (s, next) => {
+  if (s.notes.length > 0 || s.nested.length > 0)
+    return null;
+  if (s.isGuarded || s.joiner === "or" || s.joiner === "pipe" || next?.joiner === "or" || next?.joiner === "pipe")
+    return null;
+  if (s.joiner === "and" && next === void 0)
+    return null;
+  let [name, ...args] = tokenize3(s.text).flatMap((t) => t.kind === "word" ? [t.word.raw] : []);
+  if (name !== "echo" && name !== "printf")
+    return null;
+  let said = args.filter((a) => !/^-[neE]+$/.test(a));
+  if (said.length !== 1)
+    return null;
+  let printed = said[0].replace(/^(['"])(.*)\1$/s, "$2").replace(/\\n/g, "").trim(), m = SEPARATOR.exec(printed);
+  return m === null ? null : { title: m[1].replace(/:$/, ""), printed };
+}, separatorsOf = (steps) => steps.map((s, i) => separatorOf(s, steps[i + 1])), details = (s) => [...s.flags, ...s.notes].map((x) => x.replace(": ", " ")).join(" · "), breakLine = (line, width) => {
   if (line.length <= width || width < 12)
     return line;
   let pad = " ".repeat(line.length - line.trimStart().length + 2), out = [], rest = line, room = width;
@@ -15584,14 +15668,16 @@ var PROMPT = " $ ", LEADING_CD = /^[ \t]*cd(?:[ \t]+((?:'[^']*'|"(?:\\.|[^"\\])*
   let lines = script.split(`
 `).map((line) => line.trim()).filter((line) => line !== "");
   return lines.find((line) => !line.startsWith("#")) ?? lines[0] ?? "";
-}, commandTitle = (command, ranInDir) => {
-  let rest = command, folder = { kind: "resolved", path: resolve(ranInDir, "/") }, isSkipped = !1;
+}, leadingCds = (command, ranInDir) => {
+  let rest = command, folder = { kind: "resolved", path: resolve(ranInDir, "/") }, count = 0;
   for (let m = LEADING_CD.exec(rest);m !== null; m = LEADING_CD.exec(rest))
-    folder = enter(folder, m[1]), rest = rest.slice(m[0].length).replace(BLANK_START, ""), isSkipped = !0;
-  let text = firstCommandLine(rest);
-  if (!isSkipped || text === "")
+    folder = enter(folder, m[1]), rest = rest.slice(m[0].length).replace(BLANK_START, ""), count++;
+  return { count, rest, dir: dirLabel(folder, ranInDir) };
+}, commandTitle = (command, ranInDir) => {
+  let { count, rest, dir } = leadingCds(command, ranInDir), text = firstCommandLine(rest);
+  if (count === 0 || text === "")
     return { dir: null, text: firstCommandLine(command) };
-  return { dir: dirLabel(folder, ranInDir), text };
+  return { dir, text };
 }, ranIn = (call, sessionCwd) => call.cwd ?? sessionCwd, titleParts = (call, sessionCwd) => call.description ? { dir: null, text: call.description } : commandTitle(call.command, ranIn(call, sessionCwd)), joinTitle = ({ dir, text }) => dir === null ? text : `${dir}${PROMPT}${text}`;
 
 // hooks/card.tsx
@@ -15648,26 +15734,35 @@ var breakdownOf = (command) => {
   underline: s.underline,
   inverse: s.inverse,
   strikethrough: s.strike
-}, piece.text)))), steps = (Text, items, depth) => items.flatMap((s, i) => {
-  let pad = "  ".repeat(depth), rows = [];
-  if (i > 0 && s.joiner !== "first")
+}, piece.text)))), separatorTitle = (Text, { title }) => /* @__PURE__ */ h(Text, {
+  bold: !0,
+  color: "suggestion"
+}, title === "" ? "───" : `── ${title} ──`), steps = (Text, items, depth, isFull) => {
+  let separators = separatorsOf(items);
+  return items.flatMap((s, i) => {
+    let pad = "  ".repeat(depth), separator = separators[i];
+    if (separator)
+      return [separatorTitle(Text, separator)];
+    let rows = [];
+    if (i > 0 && s.joiner !== "first")
+      rows.push(/* @__PURE__ */ h(Text, {
+        dimColor: !0
+      }, `${pad}  ${JOIN_TEXT[s.joiner]}`));
     rows.push(/* @__PURE__ */ h(Text, {
-      dimColor: !0
-    }, `${pad}  ${JOIN_TEXT[s.joiner]}`));
-  rows.push(/* @__PURE__ */ h(Text, {
-    wrap: "truncate-end"
-  }, /* @__PURE__ */ h(Text, null, `${pad}${depth > 0 && i === 0 ? "↳ " : "▸ "}`), /* @__PURE__ */ h(Text, {
-    color: "suggestion",
-    bold: !0
-  }, s.text))), rows.push(/* @__PURE__ */ h(Text, null, `${pad}  ${s.explain}`));
-  for (let note of s.notes)
-    rows.push(/* @__PURE__ */ h(Text, {
-      dimColor: !0
-    }, `${pad}  ⤷ ${note}`));
-  if (s.nested.length > 0)
-    rows.push(...steps(Text, s.nested, depth + 1));
-  return rows;
-}), explanation = (Text, s, lead = "", ai) => {
+      wrap: "truncate-end"
+    }, /* @__PURE__ */ h(Text, null, `${pad}${depth > 0 && i === 0 ? "↳ " : "▸ "}`), /* @__PURE__ */ h(Text, {
+      color: "suggestion",
+      bold: !0
+    }, isFull ? s.text : foldHeredocs(s.text).code))), rows.push(/* @__PURE__ */ h(Text, null, `${pad}  ${s.explain}`));
+    for (let note of s.notes)
+      rows.push(/* @__PURE__ */ h(Text, {
+        dimColor: !0
+      }, `${pad}  ⤷ ${note}`));
+    if (s.nested.length > 0)
+      rows.push(...steps(Text, s.nested, depth + 1, isFull));
+    return rows;
+  });
+}, explanation = (Text, s, lead = "", ai) => {
   let more = details(s);
   return [ai !== void 0 ? /* @__PURE__ */ h(Text, null, lead + ai, /* @__PURE__ */ h(Text, {
     dimColor: !0
@@ -15688,32 +15783,73 @@ var breakdownOf = (command) => {
     }, explanation(Text, s, LEAD[s.joiner]))),
     ...nestedRows(els, s.nested, pad + 2)
   ]);
-}, annotated = (els, { width, isFullWindow }, rows, ai) => {
-  let { Box, Text, Code } = els, fullWidth = width - 4, codeWidth = Math.min(Math.max(...rows.map((r) => r.code.length)), Math.floor((fullWidth - CODE_TEXT_GAP) * CODE_SHARE)), isWide = isFullWindow || fullWidth - CODE_TEXT_GAP - codeWidth >= MIN_TEXT, out = [], bare = [], flush = () => {
+}, inputBlock = ({ Box, Text }, body, isFull, pad) => {
+  let { shown, hidden } = isFull ? { shown: body, hidden: 0 } : foldLines(body);
+  return /* @__PURE__ */ h(Box, {
+    flexDirection: "column",
+    paddingLeft: pad
+  }, shown.map((line) => /* @__PURE__ */ h(Text, {
+    dimColor: !0,
+    wrap: "wrap"
+  }, `│ ${line}`)), hidden > 0 && /* @__PURE__ */ h(Text, {
+    dimColor: !0
+  }, `│ … ${hidden} more lines`));
+}, LEADING_OPERATOR = /^(\s*)(?:&&|\|\|)\s+/, annotated = (els, { width, isFullWindow }, rows, ai, { skipped, isFull }) => {
+  let { Box, Text, Code } = els, stepped = rows.flatMap((r) => r.step ? [r.step] : []), separators = separatorsOf(stepped), order = places(stepped, (_, i) => i >= skipped && !separators[i]), digits = Math.max(0, ...order.map((p) => String(p.number ?? "").length)), gutter = digits > 0 ? digits + CODE_TEXT_GAP : 0, at = new Map(stepped.map((step, k) => [step, k])), isCommand = (r) => r.step !== null && at.get(r.step) >= skipped && !separators[at.get(r.step)], codes = rows.map((r) => r.code), opening = skipped > 0 ? rows.findIndex(isCommand) : -1;
+  if (opening >= 0)
+    codes[opening] = codes[opening].replace(LEADING_OPERATOR, "$1");
+  let fullWidth = width - 4 - gutter, longest = Math.max(0, ...rows.map((r, i) => r.input || r.step !== null && !isCommand(r) ? 0 : codes[i].length)), codeWidth = Math.min(longest, Math.floor((fullWidth - CODE_TEXT_GAP) * CODE_SHARE)), isWide = isFullWindow || fullWidth - CODE_TEXT_GAP - codeWidth >= MIN_TEXT, out = [], bare = [], input = [], isFolded = !1, flush = () => {
     if (bare.length > 0)
-      out.push(/* @__PURE__ */ h(Code, {
+      out.push(/* @__PURE__ */ h(Box, {
+        flexDirection: "column",
+        paddingLeft: gutter
+      }, /* @__PURE__ */ h(Code, {
         source: bare.map((l) => breakLine(l, fullWidth)).join(`
 `),
         language: "bash"
-      }));
-    bare = [];
+      })));
+    if (input.length > 0)
+      out.push(inputBlock(els, input, isFull, gutter));
+    isFolded ||= foldLines(input).hidden > 0, bare = [], input = [];
   };
   for (let [i, row] of rows.entries()) {
-    if (row.step === null) {
-      bare.push(row.code);
+    if (row.input === "body") {
+      input.push(row.code);
       continue;
     }
+    if (row.input === "end")
+      flush();
+    if (row.step === null) {
+      bare.push(codes[i]);
+      continue;
+    }
+    let k = at.get(row.step);
+    if (k < skipped)
+      continue;
     flush();
-    let lead = LEAD[row.step.joiner], said = ai?.[i];
+    let separator = separators[k];
+    if (separator) {
+      out.push(/* @__PURE__ */ h(Box, {
+        paddingLeft: gutter,
+        marginTop: out.length > 0 ? 1 : 0
+      }, separatorTitle(Text, separator)));
+      continue;
+    }
+    let { number, lead } = order[k], said = ai?.[i], marker = (width) => gutter > 0 && /* @__PURE__ */ h(Box, {
+      width,
+      flexShrink: 0
+    }, /* @__PURE__ */ h(Text, {
+      dimColor: !0
+    }, number === null ? " " : String(number)));
     if (isWide)
       out.push(/* @__PURE__ */ h(Box, {
         flexDirection: "row",
         gap: CODE_TEXT_GAP
-      }, /* @__PURE__ */ h(Box, {
+      }, marker(digits), /* @__PURE__ */ h(Box, {
         width: codeWidth,
         flexShrink: 0
       }, /* @__PURE__ */ h(Code, {
-        source: breakLine(row.code, codeWidth),
+        source: breakLine(codes[i], codeWidth),
         language: "bash"
       })), /* @__PURE__ */ h(Box, {
         flexDirection: "column",
@@ -15721,16 +15857,18 @@ var breakdownOf = (command) => {
         flexShrink: 1
       }, explanation(Text, row.step, lead, said))));
     else
-      out.push(/* @__PURE__ */ h(Code, {
-        source: breakLine(row.code, fullWidth),
+      out.push(/* @__PURE__ */ h(Box, {
+        flexDirection: "row"
+      }, marker(gutter), /* @__PURE__ */ h(Code, {
+        source: breakLine(codes[i], fullWidth),
         language: "bash"
-      }), /* @__PURE__ */ h(Box, {
+      })), /* @__PURE__ */ h(Box, {
         flexDirection: "column",
-        paddingLeft: 5
+        paddingLeft: gutter > 0 ? gutter + CODE_TEXT_GAP : 5
       }, explanation(Text, row.step, lead, said)));
-    out.push(...nestedRows(els, row.step.nested, row.code.length - row.code.trimStart().length + 2));
+    out.push(...nestedRows(els, row.step.nested, gutter + row.code.length - row.code.trimStart().length + 2));
   }
-  return flush(), out;
+  return flush(), { out, isFolded };
 }, haikuLinesApart = (Text, command, ai) => {
   let code = pretty(command).split(`
 `);
@@ -15828,20 +15966,26 @@ var breakdownOf = (command) => {
   }, status, agentType !== null && /* @__PURE__ */ h(Box, {
     flexShrink: 0
   }, tag), what));
-}, output = (call, { els, layout, facts, person, actions }) => {
-  let { Box, Text, Button, Progress } = els, { outputLines } = layout;
+}, separatorsIn = (items) => [...separatorsOf(items).filter((s) => s !== null), ...items.flatMap((s) => separatorsIn(s.nested))], output = (call, { els, layout, facts, person }) => {
+  let { Box, Text, Progress } = els, { outputLines } = layout;
   if (call.status === "running")
-    return [
-      /* @__PURE__ */ h(Box, {
-        marginTop: 1
-      }, /* @__PURE__ */ h(Progress, {
-        label: "Running: its output shows here when it ends.",
-        color: TONE.running
-      }))
-    ];
+    return {
+      rows: [
+        /* @__PURE__ */ h(Box, {
+          marginTop: 1
+        }, /* @__PURE__ */ h(Progress, {
+          label: "Running: its output shows here when it ends.",
+          color: TONE.running
+        }))
+      ],
+      isLong: !1
+    };
   if (call.status === "denied")
-    return [];
-  let out = render2(call.stdout), err = render2(call.stderr), isFull = person.fullIds.includes(call.id), toSpans = spans(els, layout.isFullWindow, ranIn(call, facts.cwd)), rows = [], section = (title, lines, tone) => {
+    return { rows: [], isLong: !1 };
+  let out = render2(call.stdout), err = render2(call.stderr), isFull = person.fullIds.includes(call.id), toSpans = spans(els, layout.isFullWindow, ranIn(call, facts.cwd)), separators = separatorsIn(facts.analysis(call.id, call.command).steps), titled = (line) => {
+    let separator = separators.find((s) => s.printed === plain(line).trim() && s.title !== "");
+    return separator ? separatorTitle(Text, separator) : toSpans(line);
+  }, rows = [], section = (title, lines, tone) => {
     if (lines.length === 0)
       return;
     let shown = isFull ? lines : lines.slice(-outputLines), hidden = lines.length - shown.length;
@@ -15850,7 +15994,7 @@ var breakdownOf = (command) => {
     }, /* @__PURE__ */ h(Text, {
       color: tone,
       dimColor: !tone
-    }, `${title} · ${lines.length} line${lines.length === 1 ? "" : "s"}${hidden > 0 ? `, last ${shown.length}` : ""}`))), rows.push(...shown.map(toSpans));
+    }, `${title} · ${lines.length} line${lines.length === 1 ? "" : "s"}${hidden > 0 ? `, last ${shown.length}` : ""}`))), rows.push(...shown.map(titled));
   };
   if (out.fullScreen && out.fullScreen.length > 0)
     section("Last full-screen frame", out.fullScreen);
@@ -15860,15 +16004,17 @@ var breakdownOf = (command) => {
     }, /* @__PURE__ */ h(Text, {
       dimColor: !0
     }, "No output.")));
-  if (Math.max(out.lines.length, err.lines.length, out.fullScreen?.length ?? 0) > outputLines)
-    rows.push(/* @__PURE__ */ h(Button, {
-      key: `full-${call.id}`,
-      label: isFull ? `Last ${outputLines} lines` : "Full output",
-      dimColor: !0,
-      ...person.keys(call, "o"),
-      onPress: () => actions.toggleFull(call.id)
-    }));
-  return rows;
+  let longest = Math.max(out.lines.length, err.lines.length, out.fullScreen?.length ?? 0);
+  return { rows, isLong: longest > outputLines };
+}, moreButton = (call, { els: { Button }, layout, person, actions }, isLong) => {
+  let isFull = person.fullIds.includes(call.id), folded = isLong ? `Last ${layout.outputLines} lines` : "Fold input", unfolded = isLong ? "Full output" : "Full input";
+  return /* @__PURE__ */ h(Button, {
+    key: `full-${call.id}`,
+    label: isFull ? folded : unfolded,
+    dimColor: !0,
+    ...person.keys(call, "o"),
+    onPress: () => actions.toggleFull(call.id)
+  });
 }, card = (call, ctx) => {
   let { els, layout, facts, person, actions } = ctx, { Box, Text, Button, Code } = els;
   if (!person.isOpen(call))
@@ -15877,10 +16023,10 @@ var breakdownOf = (command) => {
       paddingLeft: 1,
       hover: { scope: scope(call.id), backgroundColor: "subtle" }
     }, header(call, ctx));
-  let { steps: breakdown, rows } = facts.analysis(call.id, call.command), isSimple = countSteps(breakdown) === 1 && breakdown[0].notes.length === 0, fallback = /* @__PURE__ */ h(Box, {
+  let { steps: breakdown, rows } = facts.analysis(call.id, call.command), isFull = person.fullIds.includes(call.id), cds = leadingCds(call.command, ranIn(call, facts.cwd)), skipped = breakdown.length > cds.count ? cds.count : 0, written = foldHeredocs(pretty(call.command)), isSimple = countSteps(breakdown) === 1 && breakdown[0].notes.length === 0, fallback = /* @__PURE__ */ h(Box, {
     flexDirection: "column"
   }, /* @__PURE__ */ h(Code, {
-    source: pretty(call.command),
+    source: isFull ? pretty(call.command) : written.code,
     language: "bash"
   }), isSimple ? /* @__PURE__ */ h(Text, {
     dimColor: !0
@@ -15889,7 +16035,7 @@ var breakdownOf = (command) => {
     marginTop: 1
   }, /* @__PURE__ */ h(Text, {
     dimColor: !0
-  }, "Steps"), steps(Text, breakdown, 0))), summary = facts.summaryOf?.(call) ?? "";
+  }, "Steps"), steps(Text, breakdown.slice(skipped), 0, isFull))), summary = facts.summaryOf?.(call) ?? "", said = output(call, ctx), laid = rows === null ? null : annotated(els, layout, rows, call.ai, { skipped, isFull });
   return /* @__PURE__ */ h(Box, {
     flexDirection: "column",
     borderStyle: "round",
@@ -15904,9 +16050,12 @@ var breakdownOf = (command) => {
   }, `⑂ ${facts.labels[call.agentId] ?? "subagent"}`), summary !== "" && /* @__PURE__ */ h(Text, {
     dimColor: !0,
     wrap: "truncate-end"
-  }, `✦ ${summary}`), rows !== null ? /* @__PURE__ */ h(Box, {
+  }, `✦ ${summary}`), skipped > 0 && cds.dir !== null && call.description !== "" && /* @__PURE__ */ h(Text, {
+    dimColor: !0,
+    wrap: "truncate-end"
+  }, `in ${cds.dir}`), laid !== null ? /* @__PURE__ */ h(Box, {
     flexDirection: "column"
-  }, annotated(els, layout, rows, call.ai)) : fallback, rows === null && call.ai !== null && /* @__PURE__ */ h(Box, {
+  }, laid.out) : fallback, rows === null && call.ai !== null && /* @__PURE__ */ h(Box, {
     flexDirection: "column",
     marginTop: 1
   }, /* @__PURE__ */ h(Text, {
@@ -15914,7 +16063,7 @@ var breakdownOf = (command) => {
   }, "Explained by Haiku"), haikuLinesApart(Text, call.command, call.ai)), call.note !== "" && /* @__PURE__ */ h(Text, {
     color: NOTE_TONE[call.status],
     dimColor: NOTE_TONE[call.status] === void 0
-  }, call.note), output(call, ctx), /* @__PURE__ */ h(Box, {
+  }, call.note), said.rows, (said.isLong || (laid ?? written).isFolded) && moreButton(call, ctx, said.isLong), /* @__PURE__ */ h(Box, {
     gap: 2,
     marginTop: 1
   }, /* @__PURE__ */ h(Button, {
