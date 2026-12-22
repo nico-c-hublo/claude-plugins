@@ -2,6 +2,8 @@ import type { $, Host } from './host'
 
 const RATIO = '35'
 const NOT_FOUND = 3
+// Ctrl+X Tab and /shell-lens wait for a lookup: one is given up soon.
+const LOOKUP_MS = 2_000
 
 // REX_BLOCK names the Rex pane Claude Code runs in; anything nested in a Rex pane inherits it, so
 // Rex is the last multiplexer asked.
@@ -41,8 +43,9 @@ export async function rex($: $): Promise<Host | null> {
     // A pane closed in the Rex app runs on while the close can be undone, and Rex has no such pane
     // until it is.
     has: async paneId => {
-      const ran = await $.process.run(['rex', 'block', 'inspect', paneId]).catch(() => null)
-      return ran?.exitCode !== NOT_FOUND
+      const ran = await $.process.run(['rex', 'block', 'inspect', paneId], { timeoutMs: LOOKUP_MS }).catch(() => null)
+      if (ran?.exitCode === 0) return true
+      return ran?.exitCode === NOT_FOUND ? false : null
     },
 
     // Rex focuses the block it zooms, and unzooms when another one of the window is focused.

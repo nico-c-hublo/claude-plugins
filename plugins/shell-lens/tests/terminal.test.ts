@@ -37,6 +37,9 @@ type World = {
   toasts: string[]
   // Rex holds a pane the person closed, still running, while the close can be undone.
   isHeld: boolean
+  // What a lookup of the pane answers instead, when set.
+  lookup: (() => unknown) | null
+  arePanesFailing: boolean
   states: () => ViewerState[]
 }
 
@@ -79,13 +82,18 @@ const setUp = (
     appPanes: [],
     toasts: [],
     isHeld: false,
+    lookup: null,
+    arePanesFailing: false,
     states: () => world.sent.map(text => JSON.parse(text) as ViewerState),
   }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'shell-lens' } }))
   on('ui.open', (_, e) => (world.appPanes.push(e.id), { value: { isPlaced: true } }))
   on('ui.close', () => ({ value: undefined }))
-  on('ui.panes', () => ({ value: [] }))
+  on('ui.panes', () => {
+    if (world.arePanesFailing) throw new Error('no panes')
+    return { value: [] }
+  })
   on('ui.toast', (_, e) => (world.toasts.push(String((e as { text?: unknown }).text ?? e)), { value: undefined }))
   on('ui.copy', (_, e) => (world.copied.push(e.text), { value: copy as never }))
   on('ui.view', (_, e) => (world.viewed.push({ ...e }), { value: {} }) as never)
@@ -103,6 +111,7 @@ const setUp = (
       if (made.value.exitCode === 0 && bridge !== 'no viewer') say({ stream: 'stdout', text: 'connected\n' })
       return made
     }
+    if (cmd === 'rex' && args[1] === 'inspect' && world.lookup !== null) return world.lookup() as never
     if (cmd === 'rex' && args[1] === 'inspect' && world.isHeld) return { value: { ...fail().value, exitCode: 3 } }
     if (cmd === 'rex') return ok()
     throw new Error(`not found: ${cmd}`)
@@ -473,6 +482,105 @@ test('a close that is undone brings the same pane back', TERMINAL, async ($, on)
   expect(await typed($, '')).toMatch(/Keyboard moved to the Bash pane/)
   expect(splits(world)).toHaveLength(1)
   expect(world.closed).toBe(0)
+})
+
+const emptyFooter = (on: On) => on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+const lookups = (world: World) => rexRuns(world).filter(r => r[2] === 'inspect')
+const unreachable = () => ({ value: { ...fail().value, exitCode: 4 } })
+
+test('a lookup that fails says nothing: the button stays away, or stays', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  emptyFooter(on)
+  await start($, clock)
+  world.lookup = unreachable
+  await clock.advance(1_000)
+  expect(await buttonIn($)).toBeUndefined()
+
+  world.lookup = null
+  world.isHeld = true
+  await clock.advance(1_000)
+  world.lookup = unreachable
+  await clock.advance(1_000)
+  expect(await buttonIn($)).toBeTruthy()
+})
+
+test('with openAtStart off, a reload while a close can be undone opens nothing', { options: { pane: 'terminal', openAtStart: false } }, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  await typed($, '')
+  world.isHeld = true
+  await clock.advance(1_000)
+
+  await start($, clock)
+  expect(splits(world)).toHaveLength(1)
+})
+
+test('/shell-lens right after a close opens another pane, not waiting for the next lookup', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  world.isHeld = true
+
+  expect(await typed($, '')).toMatch(/opened in a terminal pane/)
+  expect(splits(world)).toHaveLength(2)
+})
+
+test('Ctrl+X Tab right after a close opens another pane, not waiting for the next lookup', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  world.isHeld = true
+
+  await HELD_OPENERS['Ctrl+X Tab']($)
+  await clock.settle()
+  expect(splits(world)).toHaveLength(2)
+})
+
+test('inline, Haiku is asked about no card once the pane is closed by hand', { options: { pane: 'terminal', transcript: 'inline' } }, async ($, on) => {
+  const { clock, world } = setUp(on)
+  on('agent.list', () => ({ value: AGENTS as never }))
+  await start($, clock)
+  world.isHeld = true
+  await clock.advance(1_000)
+  await $.tool.call({ tool: 'Bash', command: 'cd a && make && make test && make install', description: 'Build and install', agentId: 'ag1' })
+
+  await (await band($, 'ag1')).unmount()
+  await clock.settle()
+  expect(world.asked).toBe(0)
+})
+
+test('a footer refresh that failed is done again at the next lookup', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  emptyFooter(on)
+  await start($, clock)
+  world.isHeld = true
+  world.arePanesFailing = true
+  await clock.advance(1_000)
+
+  world.arePanesFailing = false
+  await clock.advance(1_000)
+  expect(await buttonIn($)).toBeTruthy()
+})
+
+test('one lookup at a time, however slow Rex is', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  let answer: () => void = () => undefined
+  world.lookup = () => new Promise(done => (answer = () => done(ok())))
+
+  for (let second = 0; second < 3; second++) await clock.advance(1_000)
+  expect(lookups(world)).toHaveLength(1)
+  answer()
+})
+
+test('a held pane is ended for a new one even when the footer cannot be refreshed', TERMINAL, async ($, on) => {
+  const { clock, world } = setUp(on)
+  await start($, clock)
+  world.isHeld = true
+  await clock.advance(1_000)
+  world.arePanesFailing = true
+
+  await typed($, '')
+  await clock.settle()
+  expect([world.closed, splits(world).length]).toEqual([1, 2])
 })
 
 // The engine puts the state back to its defaults as it swaps the conversation, for /clear as for
