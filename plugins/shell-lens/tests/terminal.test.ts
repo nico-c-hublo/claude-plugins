@@ -475,6 +475,49 @@ test('a close that is undone brings the same pane back', TERMINAL, async ($, on)
   expect(world.closed).toBe(0)
 })
 
+// The engine puts the state back to its defaults as it swaps the conversation, for /clear as for
+// /resume. The kit keeps it, so the swap forgets it here, and can only answer as one not made.
+const clearing = (on: On) => {
+  const forgotten = new Set<string>()
+  on('session.load', () => {
+    forgotten.add('paneSeat').add('terminalOpen')
+    return { skip: 'the kit holds no conversation' }
+  })
+  on('state.get', async (_, e, next) => {
+    const held = await next(e)
+    return forgotten.has(e.key) ? { value: { version: held.value!.version, value: undefined } } : held
+  })
+  on('state.set', (_, e, next) => (forgotten.delete(e.key), next(e)))
+  return async ($: Parameters<TestBody>[0]) => void (await $.session.load({}))
+}
+
+for (const [mode, options] of [
+  ['terminal', TERMINAL.options],
+  ['in-app', { openAtStart: false }],
+] as const)
+  test(`after /clear, the footer keeps its button for a closed ${mode} pane`, { options }, async ($, on) => {
+    const { clock } = setUp(on)
+    const clear = clearing(on)
+    on('ui.render', { component: 'SessionMode' }, () => ({ type: 'Box', props: {}, children: [] }) as never)
+    await start($, clock)
+    await typed($, 'close')
+    expect(await buttonIn($)).toBeTruthy()
+
+    await clear($)
+    expect(await buttonIn($)).toBeTruthy()
+  })
+
+test('after /clear, Ctrl+X Tab still reaches the open terminal pane', TERMINAL, async ($, on) => {
+  const { clock } = setUp(on)
+  const clear = clearing(on)
+  await start($, clock)
+
+  await clear($)
+  const above = await band($)
+  expect(await above.find({ type: 'Button', key: 'reach-pane' })).toBeTruthy()
+  await above.unmount()
+})
+
 // Ctrl+X Tab, as the engine raises it.
 const CHORD = { component: 'AbovePrompt', requestId: 'above-prompt', plugin: 'shell-lens', element: 'reach-pane', origin: { kind: 'person' } } as const
 const AGENTS = [{ id: 'ag1', type: 'Explore', description: 'Find the parser', status: 'running' }]

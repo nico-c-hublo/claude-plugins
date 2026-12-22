@@ -455,6 +455,15 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // Swapping the conversation, as /clear and /resume do, puts the state back to its defaults and
+  // raises no session.start: where the panes stand is written again.
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    await update($, terminalOpen, () => terminal !== null).catch(() => undefined)
+    await refreshPaneSeat($).catch(() => undefined)
+    return loaded
+  }).catch(($, e, next) => next(e))
+
   // What it prints is for the person: none of it goes to the model.
   on('command.run', { command: COMMAND }, async ($, e) => {
     const sub = subcommand(e.args)
