@@ -44,20 +44,25 @@ const firstCommandLine = (script: string) => {
   return lines.find(line => !line.startsWith('#')) ?? lines[0] ?? ''
 }
 
-// Agents often start every script with `cd <repo>`, the folder they are already in: the title skips
-// those lines and names the folder only when it is another one.
-export const commandTitle = (command: string, ranInDir: string): Title => {
+// Agents often start every script with `cd <repo>`, the folder they are already in: titles and cards
+// skip those and name the folder only when it is another one.
+export const leadingCds = (command: string, ranInDir: string) => {
   let rest = command
   let folder: Folder = { kind: 'resolved', path: resolve(ranInDir, '/') }
-  let isSkipped = false
+  let count = 0
   for (let m = LEADING_CD.exec(rest); m !== null; m = LEADING_CD.exec(rest)) {
     folder = enter(folder, m[1])
     rest = rest.slice(m[0].length).replace(BLANK_START, '')
-    isSkipped = true
+    count++
   }
+  return { count, rest, dir: dirLabel(folder, ranInDir) }
+}
+
+export const commandTitle = (command: string, ranInDir: string): Title => {
+  const { count, rest, dir } = leadingCds(command, ranInDir)
   const text = firstCommandLine(rest)
-  if (!isSkipped || text === '') return { dir: null, text: firstCommandLine(command) }
-  return { dir: dirLabel(folder, ranInDir), text }
+  if (count === 0 || text === '') return { dir: null, text: firstCommandLine(command) }
+  return { dir, text }
 }
 
 // The folder the call's command started in; a call kept from before 0.13.1 has none, and the

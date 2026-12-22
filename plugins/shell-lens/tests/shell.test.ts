@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { annotate, breakLine, countSteps, details, firstDanger, explainScript, pretty } from '../hooks/shell'
+import { annotate, breakLine, countSteps, details, firstDanger, explainScript, pretty, separatorsOf, foldHeredocs, places } from '../hooks/shell'
 import { plain, render } from '../hooks/screen'
 import { MAX_LINES, parse, prompt } from '../hooks/explain'
 import { worstDanger } from '../hooks/glossary'
@@ -14,7 +14,7 @@ test('a pipeline and && chain become steps with their joiners', async () => {
     ['and', 'git log --oneline -n 5'],
     ['pipe', 'head -3'],
   ])
-  expect(steps[1]!.explain).toContain('git log: show commit history')
+  expect(steps[1]!.what).toBe('show commit history')
   expect(steps[1]!.explain).toContain('--oneline: one line per commit')
 })
 
@@ -62,6 +62,67 @@ test('a heredoc body is not read as commands', async () => {
 test('pretty lays one command per line, joiners leading', async () => {
   expect(pretty('cd /a && npm test | tee log; echo done')).toBe('cd /a\n&& npm test\n| tee log\necho done')
   expect(pretty('for f in *.ts; do wc -l $f; done')).toBe('for f in *.ts\ndo\n  wc -l $f\ndone')
+})
+
+test('command -v looks a command up, and runs nothing', async () => {
+  const [step] = explainScript('command -v bun node')
+  expect(step!.what).toBe('say where a command is found')
+  expect(step!.nested).toEqual([])
+  expect(firstDanger(explainScript('command -v rm'))).toBeNull()
+  expect(explainScript('command rm x')[0]!.nested[0]!.text).toBe('rm x')
+})
+
+test('a heredoc says where its text goes', async () => {
+  const what = (command: string) => explainScript(command)[0]!.what
+  expect(what("cat > out.txt <<'EOF'\nhi\nEOF")).toBe('write the text below to out.txt, replacing it')
+  expect(what('cat >> out.txt <<EOF\nhi\nEOF')).toBe('add the text below to the end of out.txt')
+  expect(what('cat <<EOF\nhi\nEOF')).toBe('print the text below')
+  expect(what("python3 - a <<'PY'\nprint(1)\nPY")).toBe('run the Python script below')
+  expect(what('node <<EOF\n1\nEOF')).toBe('run the JavaScript script below')
+  expect(what('python3 x.py <<EOF\n1\nEOF')).toBe('run Python')
+  expect(what('cat notes.txt <<EOF\n1\nEOF')).toBe('print file contents')
+  expect(details(explainScript("cat > out.txt <<'EOF'\nhi\nEOF")[0]!)).toBe('')
+})
+
+test('an echo of a separator is a title, not a step to explain', async () => {
+  const separator = (command: string) => separatorsOf(explainScript(command))[0]
+  expect(separator('echo "--- HEAD not yet in origin/main:"')).toEqual({ title: 'HEAD not yet in origin/main', printed: '--- HEAD not yet in origin/main:' })
+  expect(separator('echo ---')?.title).toBe('')
+  expect(separator('echo "=== $f ==="')?.title).toBe('$f')
+  expect(separator('echo -e "\\n== sizes"')?.title).toBe('sizes')
+  expect(separator('echo done')).toBeNull()
+  expect(separator('echo --- > notes.md')).toBeNull()
+  expect(separator('echo "--- $(date)"')).toBeNull()
+})
+
+test('an echo said on a condition, or piped on, stays a step', async () => {
+  const titles = (command: string) => separatorsOf(explainScript(command)).map(s => s?.title ?? null)
+  expect(titles('a && echo --- && b')).toEqual([null, '', null])
+  expect(titles('for f in *; do echo "== $f"; cat $f; done')).toEqual([null, '$f', null])
+  expect(titles('a && echo "== OK"')).toEqual([null, null])
+  expect(titles('a && echo "== OK" || echo "== KO"')).toEqual([null, null, null])
+  expect(titles('echo "== x" | wc')).toEqual([null, null])
+  expect(titles('if a; then echo "== x"; fi')).toEqual([null, null])
+})
+
+test('each pipeline is numbered, and says which one it waits for', async () => {
+  const of = (command: string) => places(explainScript(command), () => true).map(p => [p.number, p.lead])
+  expect(of('a | b && c; d')).toEqual([[1, ''], [null, ''], [2, 'if 1 worked: '], [3, '']])
+  expect(of('a && b && c || d')).toEqual([[1, ''], [2, 'if 1 worked: '], [3, 'if 2 worked: '], [4, 'if that failed: ']])
+  expect(of('a || b && c')).toEqual([[1, ''], [2, 'if 1 failed: '], [3, 'if that worked: ']])
+  expect(of('a; b &&  c')).toEqual([[1, ''], [2, ''], [3, 'if 2 worked: ']])
+  // One pipeline alone needs no number.
+  expect(of('a | b')).toEqual([[null, ''], [null, '']])
+  // A step that is not shown takes none.
+  expect(places(explainScript('cd x && ls && pwd'), (_, i) => i > 0).map(p => [p.number, p.lead])).toEqual([[null, ''], [1, ''], [2, 'if 1 worked: ']])
+})
+
+test('a long heredoc is folded to its first lines', async () => {
+  const long = ['cat <<EOF', '1', '2', '3', '4', '5', '6', 'EOF', 'ls'].join('\n')
+  expect(foldHeredocs(long)).toEqual({ code: ['cat <<EOF', '1', '2', '3', '… 3 more lines', 'EOF', 'ls'].join('\n'), isFolded: true })
+  const short = 'cat <<EOF\n1\n2\nEOF'
+  expect(foldHeredocs(short)).toEqual({ code: short, isFolded: false })
+  expect(foldHeredocs('grep x <<<"$y"').isFolded).toBe(false)
 })
 
 // The output: replayed as a terminal would leave it.
@@ -162,6 +223,23 @@ test('the safe forms of those commands raise no danger', async () => {
   expect(firstDanger(explainScript('pnpm test | tee'))).toBeNull()
 })
 
+test('writing into a temp folder held in a variable raises no danger', async () => {
+  const danger = (command: string) => firstDanger(explainScript(command))
+  expect(danger('S=/private/tmp/x; echo a > $S/f')).toBeNull()
+  expect(danger('S=/tmp/x\necho a > "${S}/f"')).toBeNull()
+  expect(danger('S=$(mktemp -d); echo a | tee $S/f')).toBeNull()
+  // Not known to be temporary where it is used: the warning stays.
+  expect(danger('echo a > $S/f')).toBe('REWRITE')
+  expect(danger('S=/tmp/x; S=$HOME; echo a > $S/f')).toBe('REWRITE')
+  expect(danger('S=/tmp/x; read -r S; echo a > $S/f')).toBe('REWRITE')
+  expect(danger('false || S=/tmp/x; echo a > $S/f')).toBe('REWRITE')
+  expect(danger('if x; then y; S=/tmp/x; fi; echo a > $S/f')).toBe('REWRITE')
+  expect(danger('S=/tmp/x & echo a > $S/f')).toBe('REWRITE')
+  expect(danger('S=/tmp/x echo a > $S/f')).toBe('REWRITE')
+  expect(danger('S=/tmp/x; for S in a b; do echo a > $S/f; done')).toBe('REWRITE')
+  expect(danger('S=/tmp/x/../../etc; echo a > $S/f')).toBe('REWRITE')
+})
+
 test('danger comes from the glossary entry, never from the words of the command', async () => {
   // A program name in capitals is not a warning.
   expect(firstDanger(explainScript('./scripts/FORCE-sync.sh'))).toBeNull()
@@ -220,6 +298,7 @@ test('annotate leaves heredoc bodies and comments without a step', async () => {
     ['EOF', null],
     ['ls', 'ls'],
   ])
+  expect(annotate("cat > f.txt <<'EOF'\nrm -rf /\nEOF\nls")!.map(r => r.input ?? null)).toEqual([null, 'body', 'end', null])
   expect(lines(annotate('# list them\nls'))).toEqual([
     ['# list them', null],
     ['ls', 'ls'],
