@@ -1,4 +1,4 @@
-import { Box as InkBox, Text as InkText, useInput, type TextProps as InkTextProps } from 'ink'
+import { Box as InkBox, Text as InkText, type TextProps as InkTextProps } from 'ink'
 import { Children, createContext, createElement as el, useContext, useEffect, useState, type ReactNode } from 'react'
 
 import type { CardElements } from '../../hooks/card'
@@ -31,11 +31,15 @@ const paint = (color: unknown) => (typeof color === 'string' ? (THEME[color] ?? 
 const basisOf = ({ flexGrow, flexShrink, flexBasis, width }: Props) =>
   Number(flexGrow) > 0 && Number(flexShrink) > 0 && flexBasis === undefined && width === undefined ? { flexBasis: 0 } : {}
 
+// Whether the buttons drawn here answer their keys, and so show them: not on a row the keyboard is
+// not on.
+const ShowsKeysContext = createContext(true)
+
 // Each child is measured for the app, which moves the keyboard from one to the next.
 const ScrollBox = ({ children, ...rest }: Props) => {
   const scroller = useContext(ScrollerContext)
   if (scroller === null) return el(InkBox, { ...rest, overflow: 'hidden' }, children)
-  const { offset, viewport, items } = scroller
+  const { offset, viewport, items, selected } = scroller
   return el(
     InkBox,
     { ...rest, ref: viewport, overflow: 'hidden', flexGrow: 1, flexShrink: 1, flexBasis: 0, contentOffsetY: offset },
@@ -50,7 +54,7 @@ const ScrollBox = ({ children, ...rest }: Props) => {
             items.current[i] = node
           },
         },
-        child,
+        el(ShowsKeysContext.Provider, { value: i === selected }, child),
       ),
     ),
   )
@@ -120,23 +124,16 @@ const Progress = ({ label, color }: Props) => {
   return el(InkText, null, el(InkText, { color: paint(color) }, FRAMES[frame]), ` ${String(label)}`)
 }
 
-// Whether a keyboard is there to press the buttons: not when piped.
-export const KeysContext = createContext(false)
-
 const FOCUS_BAR = { left: '▌', topLeft: '', top: '', topRight: '', right: '', bottomRight: '', bottom: '', bottomLeft: '' }
 const FOCUSED = { borderStyle: FOCUS_BAR, borderTop: false, borderRight: false, borderBottom: false, borderLeftColor: ACCENT }
 
 // A button holding elements is a card: the terminal keeps one column at its left, where the focus
 // draws its bar.
-const Button = ({ label, hotkey, plain, dimColor, variant, autoFocus, onPress, children }: Props) => {
-  const hasKeys = useContext(KeysContext)
-  const ref = usePressable(onPress as () => unknown)
-  useInput(
-    (input, key) => {
-      if (key.eventType !== 'release' && !key.ctrl && !key.meta && input.toLowerCase() === hotkey) (onPress as () => unknown)()
-    },
-    { isActive: hasKeys && hotkey !== undefined },
-  )
+const Button = ({ label, hotkey: letter, plain: isPlain, dimColor, variant, autoFocus, onPress, children }: Props) => {
+  const showsKeys = useContext(ShowsKeysContext)
+  const ref = usePressable(onPress as () => unknown, letter as string | undefined)
+  const hotkey = showsKeys ? letter : undefined
+  const plain = isPlain && (letter === undefined || showsKeys)
   if (Children.count(children) > 0)
     return el(
       InkBox,

@@ -53,9 +53,11 @@ export const page = (place: Place, spans: Span[], viewHeight: number, direction:
 
 export const indexAt = (row: number, spans: Span[]) => spans.findIndex(span => span.top <= row && row < bottomOf(span))
 
-// What the app gives the box that scrolls: how far, and where to leave what it measures.
+// What the app gives the box that scrolls: how far, the row the keyboard is on, and where to leave
+// what it measures.
 export type Scroller = {
   offset: number
+  selected: number
   viewport: RefObject<DOMElement | null>
   items: RefObject<(DOMElement | null)[]>
 }

@@ -2,9 +2,8 @@ import { Box, measureElement, Text, useApp, useInput, useStdin, useWindowSize, t
 import { createElement as el, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 
 import type { ViewerAction } from '../../types'
-import { KeysContext } from './elements'
 import { useMouse } from './mouse'
-import { isInViewport, pressableAt, PressablesContext, type Pressable } from './press'
+import { isInViewport, pressableAt, pressableFor, PressablesContext, type Pressable } from './press'
 import { clamp, indexAt, page, reveal, scrollBy, ScrollerContext, stepDown, stepUp, type Place, type Span } from './scroll'
 import { isOpenInState, screen, type ViewerState } from './view'
 
@@ -92,6 +91,16 @@ export const App = ({ state, act }: { state: ViewerState; act: Act }) => {
     if (next !== offset) goTo({ index, offset: next })
   })
 
+  // From the row the keyboard is on now, which the drawing may not show yet.
+  const pressLetter = (letter: string, index: number) => {
+    const button = pressableFor(pressables, viewport.current, items.current[index] ?? null, letter)
+    const call = calls[index]
+    if (button !== undefined) button.onPress()
+    // A folded row has no button for these.
+    else if (letter === 'c' && call !== undefined) act({ kind: 'copy', id: call.id })
+    else if (letter === 'e' && call !== undefined && state.canExpand) act({ kind: 'expand', id: call.id })
+  }
+
   useInput(
     (input, key) => {
       if (key.eventType === 'release') return
@@ -105,11 +114,8 @@ export const App = ({ state, act }: { state: ViewerState; act: Act }) => {
       else if (key.pageUp) goTo(page(place, spans, viewHeight, -1))
       else if (key.pageDown) goTo(page(place, spans, viewHeight, 1))
       else if (letter === 'q') exit()
-      else if (selected === undefined) return
-      else if (key.return) act({ kind: 'toggle', id: selected.id })
-      // An open card's buttons answer c and e themselves; a folded row has none.
-      else if (letter === 'c' && !isOpen(selected)) act({ kind: 'copy', id: selected.id })
-      else if (letter === 'e' && state.canExpand && !isOpen(selected)) act({ kind: 'expand', id: selected.id })
+      else if (key.return && selected !== undefined) act({ kind: 'toggle', id: selected.id })
+      else if (letter !== '') pressLetter(letter, place.index)
     },
     { isActive: hasKeyboard },
   )
@@ -140,13 +146,9 @@ export const App = ({ state, act }: { state: ViewerState; act: Act }) => {
       Box,
       { flexGrow: 1, flexShrink: 1, flexBasis: 0, overflow: 'hidden' },
       el(
-        KeysContext.Provider,
-        { value: hasKeyboard },
-        el(
-          PressablesContext.Provider,
-          { value: pressables },
-          el(ScrollerContext.Provider, { value: { offset, viewport, items } }, screen(state, { columns, now, selectedId: calls[index]?.id, act })),
-        ),
+        PressablesContext.Provider,
+        { value: pressables },
+        el(ScrollerContext.Provider, { value: { offset, viewport, items, selected: index } }, screen(state, { columns, now, selectedId: calls[index]?.id, act })),
       ),
     ),
     el(Box, { flexShrink: 0, height: 1 }, el(Text, { dimColor: notice === null, wrap: 'truncate-end' }, notice ?? KEY_HINT)),

@@ -62,7 +62,8 @@ export type CardContext = {
     isOpen: (call: BashCall) => boolean
     fullIds: string[]
     keys: (call: BashCall, hotkey: string) => { plain?: true; hotkey?: string }
-    // Where the keyboard is on one row at a time, as in the viewer.
+    // Where the keyboard is on one row at a time, as in the viewer: every row then says its keys, and
+    // the viewer shows and answers those of the selected one.
     isSelected?: (call: BashCall) => boolean
   }
   actions: {
@@ -464,7 +465,7 @@ const header = (call: BashCall, { els, facts, person, actions }: CardContext, is
           </Button>
         </Box>
         <Box flexShrink={0}>
-          <Button key={`agent-${call.id}`} plain label={openAgentLabel(agentType)} {...(isSelected ? { hotkey: AGENT_KEY } : {})} onPress={() => openAgent(agentId)}>
+          <Button key={`agent-${call.id}`} plain label={openAgentLabel(agentType)} {...(person.isSelected === undefined ? {} : { hotkey: AGENT_KEY })} onPress={() => openAgent(agentId)}>
             {tag}
           </Button>
         </Box>
@@ -668,11 +669,12 @@ export const pane = (ctx: PaneContext) => {
   const { Box, Text, Button } = els
   const { viewAgent, labels } = facts
   const running = calls.filter(c => c.status === 'running').length
-  // One card only answers c, o and x: of two buttons of a plugin on one hotkey, the later wins.
+  // In Claude Code one card only answers c, o and x: of two buttons of a plugin on one hotkey, the later wins.
   const { selectedId } = person
-  const keyed = selectedId ?? calls.find(person.isOpen)?.id
-  const keys = (call: BashCall, hotkey: string) => (call.id === keyed ? { plain: true as const, hotkey } : {})
-  const cardCtx: CardContext = { ...ctx, person: { ...person, keys, isSelected: call => call.id === selectedId } }
+  const keyed = calls.find(person.isOpen)?.id
+  const keys = (call: BashCall, hotkey: string) => (selectedId !== undefined || call.id === keyed ? { plain: true as const, hotkey } : {})
+  const selection = selectedId === undefined ? {} : { isSelected: (call: BashCall) => call.id === selectedId }
+  const cardCtx: CardContext = { ...ctx, person: { ...person, keys, ...selection } }
   const who = viewAgent ? (labels[viewAgent] ?? 'this agent') : 'all agents'
   const summary = (
     <Text dimColor wrap="truncate-end">
