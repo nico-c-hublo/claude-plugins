@@ -46,7 +46,7 @@ The pane lists the last 40 commands, newest first. The newest is open as a card;
 
 ### Large view
 
-In a terminal pane, **Expand** on an open card, or `e` on a folded row, shows that command alone over Rex's window:
+In a terminal pane, **Expand** on an open card, or `e` on a folded row, shows that command alone over the other panes:
 
 - Each pipeline is said in words, with its code under them.
 - What it printed stands beside them on a wide window, under them on a narrow one. The shorter column stays in sight while the other scrolls.
@@ -133,9 +133,9 @@ What `/shell-lens` prints is for you alone: none of it goes to Claude.
 - `/shell-lens` opens it at any width: docked beside the transcript in a fullscreen terminal at least 110 columns wide, above the prompt otherwise.
 - Over the whole window (`full`), explanations are always beside their line and a long output line is shown whole.
 
-**In a terminal pane**: with the option *Where the pane opens* set to `terminal`, and Claude Code running in [Rex](https://www.superlogical.com/rex/docs), the pane opens in a Rex pane of its own, right of Claude Code's and 35% of the width, without taking the keyboard, instead of beside the transcript. Commands show there as they start, with their output when they end and Haiku's lines when they arrive. It closes with Claude Code, a crash included, with `/shell-lens close`, or by hand; `/shell-lens`, `Ctrl+X Tab` or the footer's button opens it again. One closed in the Rex app runs on while Rex can undo the close: it counts as closed all the same, undoing brings it back, and opening a pane ends it. `/clear` and `/resume` keep it, and a reload of the plugin opens it again. A `claude -p` run opens none. It is drawn by `viewer/viewer.js`, run by `bun` or `node` 22 or newer, looked for on the `PATH`, then where bun, mise, Volta and asdf install them. Outside Rex, with neither runtime, or when the terminal pane does not start, the pane opens in Claude Code, with a note saying why.
+**In a terminal pane**: with the option *Where the pane opens* set to `terminal`, and Claude Code running in a multiplexer ([which ones](#multiplexers)), the pane opens in a pane of its own there, right of Claude Code's and 35% of the width, without taking the keyboard, instead of beside the transcript. Commands show there as they start, with their output when they end and Haiku's lines when they arrive. It closes with Claude Code, a crash included, with `/shell-lens close`, or by hand; `/shell-lens`, `Ctrl+X Tab` or the footer's button opens it again. `/clear` and `/resume` keep it, and a reload of the plugin opens it again. A `claude -p` run opens none. It is drawn by `viewer/viewer.js`, run by `bun` or `node` 22 or newer, looked for on the `PATH`, then where bun, mise, Volta and asdf install them. Outside a multiplexer, with neither runtime, or when the terminal pane does not start, the pane opens in Claude Code, with a note saying why.
 
-`/shell-lens` moves the keyboard to the terminal pane when it is open, and so does `Ctrl+X Tab`. `/shell-lens full` zooms it to Rex's whole window. A bar marks the row the keyboard is on; the keys act on it, and its buttons show theirs.
+`/shell-lens` moves the keyboard to the terminal pane when it is open, and so does `Ctrl+X Tab`. `/shell-lens full` zooms it to the multiplexer's whole window. A bar marks the row the keyboard is on; the keys act on it, and its buttons show theirs.
 
 | Key in the terminal pane | Action |
 | --- | --- |
@@ -160,6 +160,17 @@ The mouse works there too: click a row to open or fold it, or a button to do wha
 `Ctrl+X Tab` opens the closed pane too, and leaves the keyboard in the prompt: press it again to move there. Beside the transcript, it needs the width the pane needs at session start: 144 columns after you closed the pane by hand. In a narrower terminal, a toast points to the button. While the pane is closed, the chord reaches neither another mod's open pane nor the buttons it draws above the prompt: click there instead.
 
 In the desktop app, the minimized pane shows the running count and the newest command with its status and time.
+
+### Multiplexers
+
+| Multiplexer | Large view | To know |
+| --- | --- | --- |
+| [Rex](https://www.superlogical.com/rex/docs) | A floating pane | A pane closed in the Rex app runs on while Rex can undo the close: it counts as closed all the same, undoing brings it back, and opening a pane ends it. |
+| [Herdr](https://herdr.dev), in a terminal | A pane zoomed over the tab, Claude Code's included | Its CLI focuses the pane next to another: if you moved the two apart, a short flash shows as the keyboard goes from one to the other. |
+| The Herdr app | A window over the tab | When the app's window or the tab is out of sight as the pane opens, the pane takes half of the width. In a tab out of sight that is split already, it opens right of the last pane. |
+| tmux, 3.2 or newer | A popup | With tmux's `mouse` option off, the mouse works in the pane only once the keyboard is there. |
+
+With one run in another, the pane opens in the inner one.
 
 ## Options
 
@@ -232,7 +243,7 @@ npx tsc -p .
 | `hooks/card.tsx` | Draws one call's card, open or folded, from the call and a context holding everything it reads, and the pane around the cards: its header and list. |
 | `hooks/register.tsx` | The hooks: what each event does, Haiku's requests, and the pane's state. |
 | `hooks/terminal.ts` | The terminal pane: finds a runtime, starts the bridge, opens the pane, sends it the state and reads the person's actions back. |
-| `hooks/hosts/` | The multiplexers the terminal pane opens in (Rex), behind one `Host` interface. |
+| `hooks/hosts/` | The multiplexers the terminal pane opens in (`rex.ts`, `herdr.ts`, `herdr-app.ts`, `tmux.ts`), behind one `Host` interface. `index.ts` finds the one Claude Code runs in. |
 | `viewer/` | The viewer, which draws the pane in a terminal pane: `card.tsx` with Ink versions of its elements, built into the committed `viewer/viewer.js`, which is the bridge as well (`src/bridge.ts`, `src/follow.ts`). `src/large.ts` draws the large view from what `src/reading.ts` makes of a command, `src/app.ts` answers the keys and the mouse, `src/scroll.ts` says where they lead, `src/mouse.ts` reads the mouse and `src/press.ts` finds the button under it. |
 
 Two engine rules shape the split, because the engine reads a hooks module before running it:
