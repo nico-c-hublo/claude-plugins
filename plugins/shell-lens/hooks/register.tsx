@@ -438,6 +438,11 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
     await $.command.register({ name: COMMAND, description: DESCRIPTION, argumentHint: ARGUMENT_HINT })
+    // A reload runs this again and drops the requests in flight: no card goes on waiting for them, and
+    // each may ask again. Before the panes open: they ask for the cards they show.
+    const dropped = await read($, asking)
+    if (dropped.length > 0) await update($, asked, ids => ids.filter(id => !dropped.includes(id)))
+    await update($, asking, () => [])
     // A reload, as an option change makes, ended the terminal pane: it opens again whatever openAtStart says.
     const wasTerminalOpen = await read($, terminalOpen)
     if (wasTerminalOpen) await update($, terminalOpen, () => false)
@@ -445,9 +450,7 @@ export const register: Register = (on, options) => {
     // `claude -p` run from a Rex pane inherits REX_BLOCK: with nobody to look, it opens nothing.
     if (isOpening && (paneMode === 'app' || e.isInteractive)) void openPane($, context, 'start').catch(() => undefined)
     if (!isOpening) await refreshPaneSeat($).catch(() => undefined)
-    // A reload runs this again and drops the requests in flight: no card goes on waiting for them.
-    await update($, asking, () => [])
-    // Nor does an offer, whose timer the reload dropped.
+    // The reload dropped the offer's timer too.
     await update($, viewOffer, () => null)
 
     $.clock.every(1_000, () => {

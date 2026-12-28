@@ -856,6 +856,45 @@ for (const surface of SURFACES) {
     await row.unmount()
   })
 
+  test(`${surface}: inline: a reload drops Haiku's pending answer, and the card opened again asks again`, INLINE, async ($, on) => {
+    const answers: ((text: string) => void)[] = []
+    const { clock, ids, asked } = setUp(on, ok, () => new Promise<string>(resolve => answers.push(resolve)))
+    paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, TODOS), surface })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await row.press({ key: `fold-${id}` })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    expect(asked).toHaveLength(2)
+    answers[1]!('0: count the TODOs under src\n1: enter the folder')
+    await clock.settle()
+    expect(await row.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+    await row.unmount()
+  })
+
+  test(`${surface}: inline: a reload after Haiku's answer asks nothing again, even one that explained no line`, INLINE, async ($, on) => {
+    const { clock, ids, asked } = setUp(on, ok, '0: count the TODOs under src')
+    paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, TODOS), surface })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await row.press({ key: `fold-${id}` })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    await row.unmount()
+  })
+
   test(`${surface}: inline: a simple command's card opens without asking Haiku`, INLINE, async ($, on) => {
     const { clock, ids, asked } = setUp(on, ok, '0: list the files')
     paneIs(on, 'closed')
