@@ -17,6 +17,10 @@ const COMMAND_CUT = '\n# … the rest of this command was not kept with the conv
 // The most one kept call may take: one still larger (a long description or note) is left out on its
 // own, rather than with every call before it.
 const SAVED_CALL = SAVED_SIZE / 2
+const CHANGE_MS = 1_000
+
+type HistoryDollar = StateDollar & Pick<CoreEngineInterface, 'clock'>
+type Change = (list: BashCall[]) => BashCall[]
 
 // This module alone writes `calls`, `saved` and `agents`. Its functions that take $ are declarations:
 // the engine follows $ past an import into those alone.
@@ -76,27 +80,52 @@ const compact = (list: BashCall[], labels: AgentLabels) => {
 }
 
 const patching =
-  (id: string, change: (call: BashCall) => Partial<BashCall>) =>
-  (list: BashCall[]): BashCall[] =>
+  (id: string, change: (call: BashCall) => Partial<BashCall>): Change =>
+  list =>
     list.map(call => (call.id === id ? { ...call, ...change(call) } : call))
 
+// The calls as the last change left them: a kept copy written late, or again, holds these rather
+// than those its own change saw.
+let latest: BashCall[] = []
+
 // Every change to the calls is kept with the conversation as well, merged with what came back.
+async function write($: StateDollar, fn: Change, keptMapper: Change) {
+  await update($, calls, list => (latest = fn(list)))
+  const labels = await read($, agents)
+  await update($, saved, kept => compact(merge(keptMapper(kept.calls), latest), { ...kept.agents, ...labels }), { lasts: 'transcript' })
+}
+
 // Changes go one at a time: `update` retries each value on its own, not the calls and their kept
 // copy together, so two at once (a result, a background poll, Haiku's lines) could otherwise write
 // the older list last.
+// A write may not settle: it waits for other mods' hooks on state.set, whose time does not count
+// while they wait on `$` (25 s measured, and the command with it). Past CHANGE_MS the next change goes
+// on, and so does the caller; the write lands when it is let go.
+// Resolves whether it was written in time.
 let changing: Promise<unknown> = Promise.resolve()
-function change($: StateDollar, fn: (list: BashCall[]) => BashCall[], keptMapper = (list: BashCall[]) => list): Promise<void> {
-  const run = changing.then(async () => {
-    const list = await update($, calls, fn)
-    const labels = await read($, agents)
-    await update($, saved, kept => compact(merge(keptMapper(kept.calls), list), { ...kept.agents, ...labels }), { lasts: 'transcript' })
-  })
+function change($: HistoryDollar, fn: Change, keptMapper: Change = list => list): Promise<boolean> {
+  const run = changing.then(() => Promise.race([write($, fn, keptMapper).then(() => true), $.clock.sleep(CHANGE_MS).then(() => false)]))
   changing = run.catch(() => undefined)
   return run
 }
 
-export function add($: StateDollar, call: BashCall) {
-  return change($, list => [...list, call].slice(-KEEP_CALLS))
+const adding =
+  (call: BashCall): Change =>
+  list =>
+    list.some(c => c.id === call.id) ? list : [...list, call].slice(-KEEP_CALLS)
+
+// The calls whose own write was held: it may land after their result, which then adds them. Any other
+// call missing from the list was cleared from it.
+const held = new Set<string>()
+
+export async function add($: HistoryDollar, call: BashCall) {
+  if (!(await change($, adding(call)))) held.add(call.id)
+}
+
+export function finish($: HistoryDollar, call: BashCall, result: Partial<BashCall>) {
+  const finishing = patching(call.id, () => result)
+  const wasHeld = held.delete(call.id)
+  return change($, list => finishing(wasHeld ? adding(call)(list) : list), finishing)
 }
 
 export async function nameAgent($: StateDollar & Pick<CoreEngineInterface, 'agent'>, agentId: string) {
@@ -108,7 +137,7 @@ export async function nameAgent($: StateDollar & Pick<CoreEngineInterface, 'agen
 
 // One call changed wherever it is kept: in the session's list, or among those a resume or a fork
 // brought back, which only the kept copy holds.
-export function patch($: StateDollar, id: string, fn: (call: BashCall) => Partial<BashCall>) {
+export function patch($: HistoryDollar, id: string, fn: (call: BashCall) => Partial<BashCall>) {
   return change($, patching(id, fn), patching(id, fn))
 }
 

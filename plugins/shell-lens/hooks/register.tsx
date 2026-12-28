@@ -25,7 +25,7 @@ import {
 import { agentTypeOf, breakdowns, card, EMPTY_HINT, ICON, isOpenIn, openAgentLabel, pane, scope, timeOf, TONE, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
-import { add, allCalls, callFor, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
+import { add, allCalls, callFor, finish, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
 import { outcome, persistedPath } from './outcome'
 import { countSteps } from './shell'
 import { openTerminalPane, type TerminalPane } from './terminal'
@@ -741,7 +741,7 @@ export const register: Register = (on, options) => {
       const path = persistedPath(ran)
       const persistedText = path === null ? null : await $.fs.read(path).catch(() => null)
       const fields = outcome(ran, persistedText)
-      await patch($, id, () => ({ ...fields, endedAt, stdout: tail(fields.stdout), stderr: tail(fields.stderr) }))
+      await finish($, call, { ...fields, endedAt, stdout: tail(fields.stdout), stderr: tail(fields.stderr) })
     } catch {
       // Same: never let the view change what the model gets.
     }
