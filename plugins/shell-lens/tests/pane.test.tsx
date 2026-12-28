@@ -856,6 +856,45 @@ for (const surface of SURFACES) {
     await row.unmount()
   })
 
+  test(`${surface}: inline: a reload drops Haiku's pending answer, and the card opened again asks again`, INLINE, async ($, on) => {
+    const answers: ((text: string) => void)[] = []
+    const { clock, ids, asked } = setUp(on, ok, () => new Promise<string>(resolve => answers.push(resolve)))
+    paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, TODOS), surface })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await row.press({ key: `fold-${id}` })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    expect(asked).toHaveLength(2)
+    answers[1]!('0: count the TODOs under src\n1: enter the folder')
+    await clock.settle()
+    expect(await row.find({ type: 'Text', text: /enter the folder/ })).toBeTruthy()
+    await row.unmount()
+  })
+
+  test(`${surface}: inline: a reload after Haiku's answer asks nothing again, even one that explained no line`, INLINE, async ($, on) => {
+    const { clock, ids, asked } = setUp(on, ok, '0: count the TODOs under src')
+    paneIs(on, 'closed')
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: TODOS, description: 'Count the TODOs' })
+    const [id] = ids
+    const row = await $.ui.mount({ ...toolRow(id!, TODOS), surface })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    await $.session.start({ cwd: '/', surface, isInteractive: true })
+    await row.press({ key: `fold-${id}` })
+    await row.press({ key: `head-${id}` })
+    await clock.settle()
+    expect(asked).toHaveLength(1)
+    await row.unmount()
+  })
+
   test(`${surface}: inline: a simple command's card opens without asking Haiku`, INLINE, async ($, on) => {
     const { clock, ids, asked } = setUp(on, ok, '0: list the files')
     paneIs(on, 'closed')
@@ -1448,6 +1487,69 @@ test('one very long command is kept cut short, one still too large is left out, 
   expect(big!.command.startsWith("cat > big.txt <<'EOF'\nxxx")).toBe(true)
   expect(big!.command.endsWith(COMMAND_CUT)).toBe(true)
   expect(big!.ai).toBeNull()
+})
+
+for (const heldKey of ['calls', 'saved'])
+  test(`a write of ${heldKey} another mod holds keeps neither its command nor the later ones waiting`, async ($, on) => {
+    const { clock, ids } = setUp(on, command => ({ result: { stdout: `out of ${command}\n`, stderr: '', interrupted: false } }))
+    type Kept = { value: { calls: { command: string; status: string }[] } }
+    let kept: Kept | null = null
+    let release = () => {}
+    let isHeld = false
+    on('state.set', async (_, e, next) => {
+      const w = e as { plugin: string; key: string; value: unknown }
+      if (w.plugin !== 'shell-lens') return next(e)
+      if (w.key === heldKey && !isHeld) {
+        isHeld = true
+        await new Promise<void>(resolve => (release = resolve))
+      }
+      const set = await next(e)
+      if (w.key === 'saved' && (set as unknown as { value: { isSet: boolean } }).value.isSet) kept = w.value as Kept
+      return set
+    })
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const first = $.tool.call({ tool: 'Bash', command: 'echo one', description: 'First' })
+    await clock.settle()
+    expect(ids).toHaveLength(0)
+    await clock.advance(1_000)
+    expect(ids).toHaveLength(1)
+    await first
+
+    await $.tool.call({ tool: 'Bash', command: 'echo two', description: 'Second' })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /^out of echo two$/ })).toBeTruthy()
+    await ui.unmount()
+
+    // Let go, the held write puts nothing older over what came after it.
+    release()
+    await clock.settle()
+    expect(kept!.value.calls.map(c => `${c.command}: ${c.status}`)).toEqual(['echo one: ok', 'echo two: ok'])
+  })
+
+test('a command that ends after /clear does not come back in the new conversation', async ($, on) => {
+  let end = () => {}
+  const { clock } = setUp(on, () => new Promise(resolve => (end = () => resolve({ result: { stdout: 'x\n', stderr: '', interrupted: false } }))))
+  // /clear puts the state back to its defaults: read so until written again.
+  let isCleared = false
+  on('state.get', (_, e, next) => {
+    const { plugin, key } = e as { plugin: string; key: string }
+    return isCleared && plugin === 'shell-lens' && (key === 'calls' || key === 'saved') ? { value: { value: undefined, version: 0 } as never } : next(e)
+  })
+  const written: string[] = []
+  on('state.set', (_, e, next) => {
+    const w = e as { plugin: string; key: string; value: unknown }
+    if (!isCleared || w.plugin !== 'shell-lens' || (w.key !== 'calls' && w.key !== 'saved')) return next(e)
+    written.push(JSON.stringify(w.value))
+    return { value: { isSet: true, version: 1 } as never }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const running = $.tool.call({ tool: 'Bash', command: 'echo old', description: 'Old' })
+  await clock.settle()
+  isCleared = true
+  end()
+  await running
+  expect(written.length > 0).toBe(true)
+  expect(written.filter(value => value.includes('echo old'))).toEqual([])
 })
 
 test('commands that run at once never send the kept history back to an older list', async ($, on) => {

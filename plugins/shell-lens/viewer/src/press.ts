@@ -1,22 +1,22 @@
 import { measureElement, type DOMElement } from 'ink'
 import { createContext, useContext, useLayoutEffect, useRef } from 'react'
 
-export type Pressable = { node: DOMElement; onPress: () => unknown }
+export type Pressable = { node: DOMElement; onPress: () => unknown; hotkey?: string }
 type Cell = { x: number; y: number }
 
 // Where each button drawn leaves its place and what it does; null where nothing is pressed, as piped.
 export const PressablesContext = createContext<Set<Pressable> | null>(null)
 
-export const usePressable = (onPress: () => unknown) => {
+export const usePressable = (onPress: () => unknown, hotkey?: string) => {
   const pressables = useContext(PressablesContext)
   const ref = useRef<DOMElement | null>(null)
   useLayoutEffect(() => {
     const node = ref.current
     if (pressables === null || node === null) return
-    const pressable = { node, onPress }
+    const pressable = { node, onPress, hotkey }
     pressables.add(pressable)
     return () => void pressables.delete(pressable)
-  }, [pressables, onPress])
+  }, [pressables, onPress, hotkey])
   return ref
 }
 
@@ -39,3 +39,7 @@ export const pressableAt = (pressables: Iterable<Pressable>, viewport: DOMElemen
   const laidOut = isScrolled ? { x: cell.x, y: cell.y + offset } : cell
   return [...pressables].find(({ node }) => isWithin(node, viewport) === isScrolled && covers(node, laidOut))
 }
+
+// Every row's buttons know their letter: the selected row's answer it, or one outside the rows.
+export const pressableFor = (pressables: Iterable<Pressable>, viewport: DOMElement | null, row: DOMElement | null, letter: string) =>
+  [...pressables].find(({ node, hotkey }) => hotkey === letter && (isWithin(node, row) || !isWithin(node, viewport)))

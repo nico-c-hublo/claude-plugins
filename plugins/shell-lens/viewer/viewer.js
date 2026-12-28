@@ -14288,92 +14288,52 @@ init_react_production();
 // viewer/src/app.ts
 init_react_production();
 
-// viewer/src/elements.ts
+// viewer/src/mouse.ts
 init_react_production();
-
-// viewer/src/highlight.ts
-var KEYWORDS = /* @__PURE__ */ new Set([
-  "if",
-  "then",
-  "else",
-  "elif",
-  "fi",
-  "for",
-  "while",
-  "until",
-  "do",
-  "done",
-  "case",
-  "esac",
-  "in",
-  "function",
-  "select",
-  "time"
-]), BUILT_INS = /* @__PURE__ */ new Set([
-  "cd",
-  "echo",
-  "printf",
-  "export",
-  "unset",
-  "set",
-  "source",
-  "eval",
-  "exec",
-  "exit",
-  "return",
-  "read",
-  "local",
-  "declare",
-  "test",
-  "true",
-  "false",
-  "shift",
-  "trap",
-  "wait",
-  "pwd",
-  "alias",
-  "type",
-  "command",
-  "builtin",
-  "let",
-  "readonly"
-]);
-var TOKEN = /(#.*$)|('[^']*'?|"(?:\\.|[^"\\])*"?)|(\$\{[^}]*\}?|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9#?@*$!-])|(&&|\|\||[|;&<>()]+)|([^\s'"|;&<>()$#]+(?:#[^\s'"|;&<>()$]*)*)|(\s+|.)/gm, ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/, highlight = (source) => {
-  let tokens = [], atCommand = !0;
-  for (let m of source.matchAll(TOKEN)) {
-    let [text, comment, quoted, variable, operator, word] = m, isComment = comment !== void 0 && (m.index === 0 || /\s/.test(source[m.index - 1])), isKeyword = word !== void 0 && atCommand && KEYWORDS.has(word);
-    if (isComment)
-      tokens.push({ text, dim: !0 });
-    else if (quoted !== void 0)
-      tokens.push({ text, color: "green" });
-    else if (variable !== void 0)
-      tokens.push({ text, color: "cyan" });
-    else if (isKeyword)
-      tokens.push({ text, color: "magenta" });
-    else if (word !== void 0 && atCommand && BUILT_INS.has(word))
-      tokens.push({ text, color: "blue" });
-    else
-      tokens.push({ text });
-    if (operator !== void 0 || text.includes(`
-`))
-      atCommand = !0;
-    else if (text.trim() !== "")
-      atCommand = isKeyword || atCommand && ASSIGNMENT.test(text);
-  }
-  return tokens;
+var MOUSE_ON = "\x1B[?1000h\x1B[?1006h", MOUSE_OFF = "\x1B[?1006l\x1B[?1000l", REPORT = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g, UNFINISHED_REPORT = /\x1b(?:\[(?:<[\d;]*)?)?$/, LEFT = 0, WHEEL_UP = 64, WHEEL_DOWN = 65, eventOf = (button, column, row, isRelease) => {
+  if (isRelease)
+    return null;
+  if (button === LEFT)
+    return { kind: "press", x: column - 1, y: row - 1 };
+  if (button === WHEEL_UP)
+    return { kind: "wheel", direction: -1 };
+  if (button === WHEEL_DOWN)
+    return { kind: "wheel", direction: 1 };
+  return null;
+}, mouseReader = (onMouse) => {
+  let rest = "";
+  return (piece) => {
+    let text = rest + piece;
+    rest = UNFINISHED_REPORT.exec(text)?.[0] ?? "";
+    for (let [, button, column, row, end] of text.matchAll(REPORT)) {
+      let event = eventOf(Number(button), Number(column), Number(row), end === "m");
+      if (event !== null)
+        onMouse(event);
+    }
+  };
+}, useMouse = (onMouse, { isActive }) => {
+  let { stdin } = use_stdin_default(), { stdout } = useStdout(), handle = $useEffectEvent(onMouse);
+  $useEffect(() => {
+    if (!isActive)
+      return;
+    let read = mouseReader((event) => handle(event)), onData = (chunk) => read(String(chunk));
+    return stdin.on("data", onData), stdout.write(MOUSE_ON), () => {
+      stdin.off("data", onData), stdout.write(MOUSE_OFF);
+    };
+  }, [isActive, stdin, stdout]);
 };
 
 // viewer/src/press.ts
 init_react_production();
-var PressablesContext = $createContext(null), usePressable = (onPress) => {
+var PressablesContext = $createContext(null), usePressable = (onPress, hotkey) => {
   let pressables = $useContext(PressablesContext), ref = $useRef(null);
   return $useLayoutEffect(() => {
     let node = ref.current;
     if (pressables === null || node === null)
       return;
-    let pressable = { node, onPress };
+    let pressable = { node, onPress, hotkey };
     return pressables.add(pressable), () => void pressables.delete(pressable);
-  }, [pressables, onPress]), ref;
+  }, [pressables, onPress, hotkey]), ref;
 }, isWithin = (node, ancestor) => {
   for (let at = node;at !== void 0; at = at.parentNode)
     if (at === ancestor)
@@ -14385,7 +14345,7 @@ var PressablesContext = $createContext(null), usePressable = (onPress) => {
 }, isInViewport = (viewport, cell) => viewport !== null && covers(viewport, cell), pressableAt = (pressables, viewport, offset, cell) => {
   let isScrolled = isInViewport(viewport, cell), laidOut = isScrolled ? { x: cell.x, y: cell.y + offset } : cell;
   return [...pressables].find(({ node }) => isWithin(node, viewport) === isScrolled && covers(node, laidOut));
-};
+}, pressableFor = (pressables, viewport, row, letter) => [...pressables].find(({ node, hotkey }) => hotkey === letter && (isWithin(node, row) || !isWithin(node, viewport)));
 
 // viewer/src/scroll.ts
 init_react_production();
@@ -14423,105 +14383,6 @@ var bottomOf = ({ top, height }) => top + height, reveal = (offset, span, viewHe
   return { index: withHeader >= 0 ? withHeader : Math.max(0, spans.findIndex(isInView)), offset: moved };
 }, page = (place, spans, viewHeight, direction) => scrollBy(place, spans, viewHeight, direction * Math.max(1, viewHeight - 1)), indexAt = (row, spans) => spans.findIndex((span) => span.top <= row && row < bottomOf(span)), ScrollerContext = $createContext(null);
 
-// viewer/src/elements.ts
-var THEME = {
-  text: "#ffffff",
-  inactive: "#999999",
-  subtle: "#505050",
-  suggestion: "#b1b9f9",
-  success: "#4eba65",
-  error: "#ff6b80",
-  warning: "#ffc107",
-  claude: "#d77757",
-  permission: "#b1b9f9"
-}, ACCENT = THEME.claude, paint = (color) => typeof color === "string" ? THEME[color] ?? color : void 0, basisOf = ({ flexGrow, flexShrink, flexBasis, width }) => Number(flexGrow) > 0 && Number(flexShrink) > 0 && flexBasis === void 0 && width === void 0 ? { flexBasis: 0 } : {}, ScrollBox = ({ children, ...rest }) => {
-  let scroller = $useContext(ScrollerContext);
-  if (scroller === null)
-    return $createElement(Box_default, { ...rest, overflow: "hidden" }, children);
-  let { offset, viewport, items } = scroller;
-  return $createElement(Box_default, { ...rest, ref: viewport, overflow: "hidden", flexGrow: 1, flexShrink: 1, flexBasis: 0, contentOffsetY: offset }, ...$Children.toArray(children).map((child, i) => $createElement(Box_default, {
-    key: i,
-    flexDirection: "column",
-    flexShrink: 0,
-    ref: (node) => {
-      items.current[i] = node;
-    }
-  }, child)));
-}, Box2 = ({ hover, overflowX, overflowY, mono, blur, anchor, borderColor, backgroundColor, children, ...rest }) => $createElement(overflowY === "scroll" ? ScrollBox : Box_default, {
-  ...rest,
-  ...basisOf(rest),
-  ...overflowX !== void 0 || overflowY !== void 0 ? { overflow: "hidden" } : {},
-  borderColor: paint(borderColor),
-  backgroundColor: paint(backgroundColor)
-}, children), WRAPS = {
-  wrap: "wrap",
-  truncate: "truncate",
-  "truncate-start": "truncate-start",
-  "truncate-middle": "truncate-middle",
-  "truncate-end": "truncate-end",
-  end: "truncate-end",
-  middle: "truncate-middle",
-  clip: "truncate-end"
-}, Text2 = ({ hover, size, weight, mono, tabular, dir, maxLines, color, backgroundColor, wrap, children, ...rest }) => $createElement(Text, {
-  ...rest,
-  color: paint(color),
-  backgroundColor: paint(backgroundColor),
-  ...typeof wrap === "string" ? { wrap: WRAPS[wrap] ?? "truncate-end" } : {}
-}, children), Code = ({ source, wrap }) => $createElement(Text, { wrap: wrap === "truncate-end" ? "truncate-end" : "wrap" }, ...highlight(String(source)).map((t) => t.color === void 0 && !t.dim ? t.text : $createElement(Text, { color: t.color, dimColor: t.dim }, t.text))), hyperlink = (href, text) => `\x1B]8;;${href}\x07${text}\x1B]8;;\x07`, Link = ({ href, label, children }) => {
-  let text = typeof children === "string" ? children : typeof label === "string" ? label : String(href);
-  return $createElement(Text, null, hyperlink(String(href), text));
-}, FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], Progress = ({ label, color }) => {
-  let [frame, setFrame] = $useState(0);
-  return $useEffect(() => {
-    let timer = setInterval(() => setFrame((f) => (f + 1) % FRAMES.length), 80);
-    return () => clearInterval(timer);
-  }, []), $createElement(Text, null, $createElement(Text, { color: paint(color) }, FRAMES[frame]), ` ${String(label)}`);
-}, KeysContext = $createContext(!1), FOCUS_BAR = { left: "▌", topLeft: "", top: "", topRight: "", right: "", bottomRight: "", bottom: "", bottomLeft: "" }, FOCUSED = { borderStyle: FOCUS_BAR, borderTop: !1, borderRight: !1, borderBottom: !1, borderLeftColor: ACCENT }, Button = ({ label, hotkey, plain, dimColor, variant, autoFocus, onPress, children }) => {
-  let hasKeys = $useContext(KeysContext), ref = usePressable(onPress);
-  if (use_input_default((input, key) => {
-    if (key.eventType !== "release" && !key.ctrl && !key.meta && input.toLowerCase() === hotkey)
-      onPress();
-  }, { isActive: hasKeys && hotkey !== void 0 }), $Children.count(children) > 0)
-    return $createElement(Box_default, { ref, flexDirection: hotkey ? "row" : "column", ...autoFocus ? FOCUSED : { paddingLeft: 1 } }, ...hotkey ? [$createElement(Text, null, $createElement(Text, { color: ACCENT }, String(hotkey)), ": ")] : [], children);
-  let text = $createElement(Text, { dimColor: dimColor === !0, bold: variant === "primary" }, String(label ?? "")), shown = plain ? [...hotkey ? [$createElement(Text, { color: ACCENT }, String(hotkey)), ": "] : [], text] : ["[", text, "]"];
-  return $createElement(Box_default, { ref, alignSelf: "flex-start" }, $createElement(Text, null, ...shown));
-}, elements = { Box: Box2, Text: Text2, Button, Code, Link, Progress };
-
-// viewer/src/mouse.ts
-init_react_production();
-var MOUSE_ON = "\x1B[?1000h\x1B[?1006h", MOUSE_OFF = "\x1B[?1006l\x1B[?1000l", REPORT = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g, UNFINISHED_REPORT = /\x1b(?:\[(?:<[\d;]*)?)?$/, LEFT = 0, WHEEL_UP = 64, WHEEL_DOWN = 65, eventOf = (button, column, row, isRelease) => {
-  if (isRelease)
-    return null;
-  if (button === LEFT)
-    return { kind: "press", x: column - 1, y: row - 1 };
-  if (button === WHEEL_UP)
-    return { kind: "wheel", direction: -1 };
-  if (button === WHEEL_DOWN)
-    return { kind: "wheel", direction: 1 };
-  return null;
-}, mouseReader = (onMouse) => {
-  let rest = "";
-  return (piece) => {
-    let text = rest + piece;
-    rest = UNFINISHED_REPORT.exec(text)?.[0] ?? "";
-    for (let [, button, column, row, end] of text.matchAll(REPORT)) {
-      let event = eventOf(Number(button), Number(column), Number(row), end === "m");
-      if (event !== null)
-        onMouse(event);
-    }
-  };
-}, useMouse = (onMouse, { isActive }) => {
-  let { stdin } = use_stdin_default(), { stdout } = useStdout(), handle = $useEffectEvent(onMouse);
-  $useEffect(() => {
-    if (!isActive)
-      return;
-    let read = mouseReader((event) => handle(event)), onData = (chunk) => read(String(chunk));
-    return stdin.on("data", onData), stdout.write(MOUSE_ON), () => {
-      stdin.off("data", onData), stdout.write(MOUSE_OFF);
-    };
-  }, [isActive, stdin, stdout]);
-};
-
 // hooks/format.ts
 var elapsed = (ms) => {
   let s = ms / 1000;
@@ -14533,7 +14394,7 @@ var elapsed = (ms) => {
 };
 
 // hooks/paths.ts
-var TOKEN2 = /[^\s'"`()<>[\]{},;|]+/g, TRAILING = /(?::\d+(?::\d+)?)?[.:]*$/, EXTENSION = /\.[A-Za-z0-9]{1,10}$/, pathOf = (token) => {
+var TOKEN = /[^\s'"`()<>[\]{},;|]+/g, TRAILING = /(?::\d+(?::\d+)?)?[.:]*$/, EXTENSION = /\.[A-Za-z0-9]{1,10}$/, pathOf = (token) => {
   if (token.includes("://") || token.startsWith("-") || token.includes("=") || token.startsWith("~"))
     return null;
   let path = token.replace(TRAILING, "");
@@ -14554,7 +14415,7 @@ var TOKEN2 = /[^\s'"`()<>[\]{},;|]+/g, TRAILING = /(?::\d+(?::\d+)?)?[.:]*$/, EX
   return `/${out.join("/")}`;
 }, resolve = (path, from) => normalize(path.startsWith("/") ? path : `${from}/${path}`), fileHref = (path, cwd) => `file://${encodeURI(resolve(path, cwd))}`, linkPaths = (text, cwd) => {
   let pieces = [], at = 0;
-  for (let match of text.matchAll(TOKEN2)) {
+  for (let match of text.matchAll(TOKEN)) {
     let path = pathOf(match[0]);
     if (path === null)
       continue;
@@ -15246,7 +15107,7 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
       tokens.push({ kind: "word", word });
   }
   return tokens;
-}, JOINER = { "&&": "and", "||": "or", ";": "then", "\n": "then", "|": "pipe", "|&": "pipe", "&": "background" }, KEYWORDS2 = {
+}, JOINER = { "&&": "and", "||": "or", ";": "then", "\n": "then", "|": "pipe", "|&": "pipe", "&": "background" }, KEYWORDS = {
   if: "if this succeeds:",
   then: "then",
   elif: "else, if this succeeds:",
@@ -15286,9 +15147,9 @@ var explainOf = (what, flags) => flags.length > 0 ? `${what} (${flags.join("; ")
     let t = tokens[i];
     if (t.kind === "word") {
       let v = t.word.value;
-      if (simple.words.length === 0 && v in KEYWORDS2) {
-        if (KEYWORDS2[v])
-          pendingNotes.push(KEYWORDS2[v]);
+      if (simple.words.length === 0 && v in KEYWORDS) {
+        if (KEYWORDS[v])
+          pendingNotes.push(KEYWORDS[v]);
         if (v === "if" || v === "while" || v === "until" || v === "case")
           block++;
         else if (v === "fi" || v === "done" || v === "esac")
@@ -15913,7 +15774,7 @@ var breakdownOf = (command) => {
     color: "suggestion"
   }, code[i]?.trim() ?? ""), ` — ${ai[i]}`));
 }, AGENT_KEY = "a", agentTypeOf = (labels, agentId) => (labels[agentId] ?? "subagent").split(": ")[0], openAgentLabel = (agentType) => `Open ${agentType}'s conversation`, header = (call, { els, facts, person, actions }, isWhole = !1) => {
-  let { Box, Text, Button } = els, { toggle, openAgent } = actions, time = timeOf(call, facts.now), parts = titleParts(call, facts.cwd), title = joinTitle(parts), agentType = call.agentId ? agentTypeOf(facts.labels, call.agentId) : null, flag = facts.analysis(call.id, call.command).danger, exit = exitOf(call), isSelected = person.isSelected?.(call) === !0, focus = isSelected ? { autoFocus: !0 } : {}, status = [
+  let { Box, Text, Button } = els, { toggle, openAgent } = actions, time = timeOf(call, facts.now), parts = titleParts(call, facts.cwd), title = joinTitle(parts), agentType = call.agentId ? agentTypeOf(facts.labels, call.agentId) : null, flag = facts.analysis(call.id, call.command).danger, exit = exitOf(call), focus = person.isSelected?.(call) === !0 ? { autoFocus: !0 } : {}, status = [
     /* @__PURE__ */ h(Text, {
       color: TONE[call.status],
       bold: !0
@@ -15975,7 +15836,7 @@ var breakdownOf = (command) => {
       key: `agent-${call.id}`,
       plain: !0,
       label: openAgentLabel(agentType),
-      ...isSelected ? { hotkey: AGENT_KEY } : {},
+      ...person.isSelected === void 0 ? {} : { hotkey: AGENT_KEY },
       onPress: () => openAgent(agentId)
     }, tag)), /* @__PURE__ */ h(Box, {
       flexDirection: "column",
@@ -16132,7 +15993,7 @@ var breakdownOf = (command) => {
     onPress: () => actions.toggle(call)
   })));
 }, EMPTY_HINT = "/shell-lens full: the whole window · /shell-lens settings: its options", isOpenIn = (calls, flippedIds) => (call) => call.id === calls[0]?.id !== flippedIds.includes(call.id), pane = (ctx) => {
-  let { els, layout, facts, person, actions, calls } = ctx, { Box, Text, Button } = els, { viewAgent, labels } = facts, running = calls.filter((c) => c.status === "running").length, { selectedId } = person, keyed = selectedId ?? calls.find(person.isOpen)?.id, cardCtx = { ...ctx, person: { ...person, keys: (call, hotkey) => call.id === keyed ? { plain: !0, hotkey } : {}, isSelected: (call) => call.id === selectedId } }, who = viewAgent ? labels[viewAgent] ?? "this agent" : "all agents", summary = /* @__PURE__ */ h(Text, {
+  let { els, layout, facts, person, actions, calls } = ctx, { Box, Text, Button } = els, { viewAgent, labels } = facts, running = calls.filter((c) => c.status === "running").length, { selectedId } = person, keyed = calls.find(person.isOpen)?.id, cardCtx = { ...ctx, person: { ...person, keys: (call, hotkey) => selectedId !== void 0 || call.id === keyed ? { plain: !0, hotkey } : {}, ...selectedId === void 0 ? {} : { isSelected: (call) => call.id === selectedId } } }, who = viewAgent ? labels[viewAgent] ?? "this agent" : "all agents", summary = /* @__PURE__ */ h(Text, {
     dimColor: !0,
     wrap: "truncate-end"
   }, calls.length === 0 ? viewAgent ? `No shell commands from ${who} yet.` : "No shell commands yet. They show here as Claude and its subagents run them." : `${calls.length} command${calls.length === 1 ? "" : "s"} · ${who}${running > 0 ? ` · ${running} running` : ""} · newest first`);
@@ -16160,6 +16021,142 @@ var breakdownOf = (command) => {
     overflowY: "scroll"
   }, calls.map((call) => card(call, cardCtx))));
 };
+
+// viewer/src/elements.ts
+init_react_production();
+
+// viewer/src/highlight.ts
+var KEYWORDS2 = /* @__PURE__ */ new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "fi",
+  "for",
+  "while",
+  "until",
+  "do",
+  "done",
+  "case",
+  "esac",
+  "in",
+  "function",
+  "select",
+  "time"
+]), BUILT_INS = /* @__PURE__ */ new Set([
+  "cd",
+  "echo",
+  "printf",
+  "export",
+  "unset",
+  "set",
+  "source",
+  "eval",
+  "exec",
+  "exit",
+  "return",
+  "read",
+  "local",
+  "declare",
+  "test",
+  "true",
+  "false",
+  "shift",
+  "trap",
+  "wait",
+  "pwd",
+  "alias",
+  "type",
+  "command",
+  "builtin",
+  "let",
+  "readonly"
+]);
+var TOKEN2 = /(#.*$)|('[^']*'?|"(?:\\.|[^"\\])*"?)|(\$\{[^}]*\}?|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9#?@*$!-])|(&&|\|\||[|;&<>()]+)|([^\s'"|;&<>()$#]+(?:#[^\s'"|;&<>()$]*)*)|(\s+|.)/gm, ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/, highlight = (source) => {
+  let tokens = [], atCommand = !0;
+  for (let m of source.matchAll(TOKEN2)) {
+    let [text, comment, quoted, variable, operator, word] = m, isComment = comment !== void 0 && (m.index === 0 || /\s/.test(source[m.index - 1])), isKeyword = word !== void 0 && atCommand && KEYWORDS2.has(word);
+    if (isComment)
+      tokens.push({ text, dim: !0 });
+    else if (quoted !== void 0)
+      tokens.push({ text, color: "green" });
+    else if (variable !== void 0)
+      tokens.push({ text, color: "cyan" });
+    else if (isKeyword)
+      tokens.push({ text, color: "magenta" });
+    else if (word !== void 0 && atCommand && BUILT_INS.has(word))
+      tokens.push({ text, color: "blue" });
+    else
+      tokens.push({ text });
+    if (operator !== void 0 || text.includes(`
+`))
+      atCommand = !0;
+    else if (text.trim() !== "")
+      atCommand = isKeyword || atCommand && ASSIGNMENT.test(text);
+  }
+  return tokens;
+};
+
+// viewer/src/elements.ts
+var THEME = {
+  text: "#ffffff",
+  inactive: "#999999",
+  subtle: "#505050",
+  suggestion: "#b1b9f9",
+  success: "#4eba65",
+  error: "#ff6b80",
+  warning: "#ffc107",
+  claude: "#d77757",
+  permission: "#b1b9f9"
+}, ACCENT = THEME.claude, paint = (color) => typeof color === "string" ? THEME[color] ?? color : void 0, basisOf = ({ flexGrow, flexShrink, flexBasis, width }) => Number(flexGrow) > 0 && Number(flexShrink) > 0 && flexBasis === void 0 && width === void 0 ? { flexBasis: 0 } : {}, ShowsKeysContext = $createContext(!0), ScrollBox = ({ children, ...rest }) => {
+  let scroller = $useContext(ScrollerContext);
+  if (scroller === null)
+    return $createElement(Box_default, { ...rest, overflow: "hidden" }, children);
+  let { offset, viewport, items, selected } = scroller;
+  return $createElement(Box_default, { ...rest, ref: viewport, overflow: "hidden", flexGrow: 1, flexShrink: 1, flexBasis: 0, contentOffsetY: offset }, ...$Children.toArray(children).map((child, i) => $createElement(Box_default, {
+    key: i,
+    flexDirection: "column",
+    flexShrink: 0,
+    ref: (node) => {
+      items.current[i] = node;
+    }
+  }, $createElement(ShowsKeysContext.Provider, { value: i === selected }, child))));
+}, Box2 = ({ hover, overflowX, overflowY, mono, blur, anchor, borderColor, backgroundColor, children, ...rest }) => $createElement(overflowY === "scroll" ? ScrollBox : Box_default, {
+  ...rest,
+  ...basisOf(rest),
+  ...overflowX !== void 0 || overflowY !== void 0 ? { overflow: "hidden" } : {},
+  borderColor: paint(borderColor),
+  backgroundColor: paint(backgroundColor)
+}, children), WRAPS = {
+  wrap: "wrap",
+  truncate: "truncate",
+  "truncate-start": "truncate-start",
+  "truncate-middle": "truncate-middle",
+  "truncate-end": "truncate-end",
+  end: "truncate-end",
+  middle: "truncate-middle",
+  clip: "truncate-end"
+}, Text2 = ({ hover, size, weight, mono, tabular, dir, maxLines, color, backgroundColor, wrap, children, ...rest }) => $createElement(Text, {
+  ...rest,
+  color: paint(color),
+  backgroundColor: paint(backgroundColor),
+  ...typeof wrap === "string" ? { wrap: WRAPS[wrap] ?? "truncate-end" } : {}
+}, children), Code = ({ source, wrap }) => $createElement(Text, { wrap: wrap === "truncate-end" ? "truncate-end" : "wrap" }, ...highlight(String(source)).map((t) => t.color === void 0 && !t.dim ? t.text : $createElement(Text, { color: t.color, dimColor: t.dim }, t.text))), hyperlink = (href, text) => `\x1B]8;;${href}\x07${text}\x1B]8;;\x07`, Link = ({ href, label, children }) => {
+  let text = typeof children === "string" ? children : typeof label === "string" ? label : String(href);
+  return $createElement(Text, null, hyperlink(String(href), text));
+}, FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], Progress = ({ label, color }) => {
+  let [frame, setFrame] = $useState(0);
+  return $useEffect(() => {
+    let timer = setInterval(() => setFrame((f) => (f + 1) % FRAMES.length), 80);
+    return () => clearInterval(timer);
+  }, []), $createElement(Text, null, $createElement(Text, { color: paint(color) }, FRAMES[frame]), ` ${String(label)}`);
+}, FOCUS_BAR = { left: "▌", topLeft: "", top: "", topRight: "", right: "", bottomRight: "", bottom: "", bottomLeft: "" }, FOCUSED = { borderStyle: FOCUS_BAR, borderTop: !1, borderRight: !1, borderBottom: !1, borderLeftColor: ACCENT }, Button = ({ label, hotkey: letter, plain: isPlain, dimColor, variant, autoFocus, onPress, children }) => {
+  let showsKeys = $useContext(ShowsKeysContext), ref = usePressable(onPress, letter), hotkey = showsKeys ? letter : void 0, plain = isPlain && (letter === void 0 || showsKeys);
+  if ($Children.count(children) > 0)
+    return $createElement(Box_default, { ref, flexDirection: hotkey ? "row" : "column", ...autoFocus ? FOCUSED : { paddingLeft: 1 } }, ...hotkey ? [$createElement(Text, null, $createElement(Text, { color: ACCENT }, String(hotkey)), ": ")] : [], children);
+  let text = $createElement(Text, { dimColor: dimColor === !0, bold: variant === "primary" }, String(label ?? "")), shown = plain ? [...hotkey ? [$createElement(Text, { color: ACCENT }, String(hotkey)), ": "] : [], text] : ["[", text, "]"];
+  return $createElement(Box_default, { ref, alignSelf: "flex-start" }, $createElement(Text, null, ...shown));
+}, elements = { Box: Box2, Text: Text2, Button, Code, Link, Progress };
 
 // viewer/src/view.ts
 var withDefaults = (state) => {
@@ -16230,7 +16227,17 @@ var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to C
     }
     if (next = clamp2(next, spans, viewHeight), next !== offset)
       goTo({ index, offset: next });
-  }), use_input_default((input, key) => {
+  });
+  let pressLetter = (letter, index) => {
+    let button = pressableFor(pressables, viewport.current, items.current[index] ?? null, letter), call = calls[index];
+    if (button !== void 0)
+      button.onPress();
+    else if (letter === "c" && call !== void 0)
+      act({ kind: "copy", id: call.id });
+    else if (letter === "e" && call !== void 0 && state.canExpand)
+      act({ kind: "expand", id: call.id });
+  };
+  use_input_default((input, key) => {
     if (key.eventType === "release")
       return;
     let { spans, viewHeight } = measured(), place = placeNow(), selected = calls[place.index], letter = key.ctrl || key.meta ? "" : input.toLowerCase();
@@ -16246,14 +16253,10 @@ var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to C
       goTo(page(place, spans, viewHeight, 1));
     else if (letter === "q")
       exit();
-    else if (selected === void 0)
-      return;
-    else if (key.return)
+    else if (key.return && selected !== void 0)
       act({ kind: "toggle", id: selected.id });
-    else if (letter === "c" && !isOpen(selected))
-      act({ kind: "copy", id: selected.id });
-    else if (letter === "e" && state.canExpand && !isOpen(selected))
-      act({ kind: "expand", id: selected.id });
+    else if (letter !== "")
+      pressLetter(letter, place.index);
   }, { isActive: hasKeyboard }), useMouse((event) => {
     let { spans, viewHeight } = measured(), place = placeNow();
     if (event.kind === "wheel")
@@ -16267,7 +16270,7 @@ var KEY_HINT = "↑ ↓ PgUp PgDn: move · Enter: open or fold · Esc: back to C
     pressed?.onPress();
   }, { isActive: hasKeyboard });
   let { index, offset } = placeNow(), notice = useNotice(state.notice);
-  return $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, $createElement(Box_default, { flexGrow: 1, flexShrink: 1, flexBasis: 0, overflow: "hidden" }, $createElement(KeysContext.Provider, { value: hasKeyboard }, $createElement(PressablesContext.Provider, { value: pressables }, $createElement(ScrollerContext.Provider, { value: { offset, viewport, items } }, screen(state, { columns, now, selectedId: calls[index]?.id, act }))))), $createElement(Box_default, { flexShrink: 0, height: 1 }, $createElement(Text, { dimColor: notice === null, wrap: "truncate-end" }, notice ?? KEY_HINT)));
+  return $createElement(Box_default, { height: rows, flexDirection: "column", overflow: "hidden" }, $createElement(Box_default, { flexGrow: 1, flexShrink: 1, flexBasis: 0, overflow: "hidden" }, $createElement(PressablesContext.Provider, { value: pressables }, $createElement(ScrollerContext.Provider, { value: { offset, viewport, items, selected: index } }, screen(state, { columns, now, selectedId: calls[index]?.id, act })))), $createElement(Box_default, { flexShrink: 0, height: 1 }, $createElement(Text, { dimColor: notice === null, wrap: "truncate-end" }, notice ?? KEY_HINT)));
 }, Live = ({ feed, act, view = App2 }) => {
   let [state, setState] = $useState(null);
   return $useEffect(() => feed(setState), [feed]), state === null ? $createElement(Text, { dimColor: !0 }, "Waiting for Claude Code…") : $createElement(view, { state, act });

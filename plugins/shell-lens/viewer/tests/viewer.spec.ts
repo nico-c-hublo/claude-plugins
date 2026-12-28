@@ -240,6 +240,31 @@ describe('the keys', () => {
     app.unmount()
   })
 
+  test('a letter read with an arrow acts on the row the arrow went to, as when read after it', async () => {
+    const long = { ...STATE.calls.find(c => c.id === ID.haiku)!, stdout: Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') }
+    const agent = STATE.calls.find(c => c.id === ID.agent)!
+    const folded = { ...STATE, calls: [long, agent], canExpand: true }
+    const opened = { ...folded, flippedIds: [ID.agent] }
+    const cases: [ViewerState, string, ViewerAction[]][] = [
+      [folded, 'x', []],
+      [folded, 'o', []],
+      [folded, 'c', [{ kind: 'copy', id: ID.agent }]],
+      [folded, 'e', [{ kind: 'expand', id: ID.agent }]],
+      [folded, 'a', [{ kind: 'agent', agentId: 'agent_explore' }]],
+      [opened, 'x', [{ kind: 'toggle', id: ID.agent }]],
+      [opened, 'c', [{ kind: 'copy', id: ID.agent }]],
+      [opened, 'e', [{ kind: 'expand', id: ID.agent }]],
+    ]
+    for (const [state, letter, expected] of cases)
+      for (const reads of [[KEY.down + letter], [KEY.down, letter]]) {
+        const { press, focused, actions, app } = await keyboard(state)
+        await press(...reads)
+        expect(focused()).toContain(agent.description)
+        expect({ letter, reads: reads.length, actions }).toEqual({ letter, reads: reads.length, actions: expected })
+        app.unmount()
+      }
+  })
+
   test('b asks for the main conversation from a subagent view alone', async () => {
     const { press, show, actions, app } = await keyboard(only(ID.agent))
     await press('b')

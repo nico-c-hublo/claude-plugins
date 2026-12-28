@@ -25,7 +25,7 @@ import {
 import { agentTypeOf, breakdowns, card, EMPTY_HINT, ICON, isOpenIn, openAgentLabel, pane, scope, timeOf, TONE, type CardContext } from './card'
 import { EXPLAIN_SYSTEM, lines, parse, prompt } from './explain'
 import type { Danger } from './glossary'
-import { add, allCalls, callFor, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
+import { add, allCalls, callFor, finish, KEEP_CALLS, nameAgent, patch, sessionCalls, SHOWN_CALLS, tail } from './history'
 import { outcome, persistedPath } from './outcome'
 import { countSteps } from './shell'
 import { openTerminalPane, type TerminalPane } from './terminal'
@@ -438,6 +438,11 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
     await $.command.register({ name: COMMAND, description: DESCRIPTION, argumentHint: ARGUMENT_HINT })
+    // A reload runs this again and drops the requests in flight: no card goes on waiting for them, and
+    // each may ask again. Before the panes open: they ask for the cards they show.
+    const dropped = await read($, asking)
+    if (dropped.length > 0) await update($, asked, ids => ids.filter(id => !dropped.includes(id)))
+    await update($, asking, () => [])
     // A reload, as an option change makes, ended the terminal pane: it opens again whatever openAtStart says.
     const wasTerminalOpen = await read($, terminalOpen)
     if (wasTerminalOpen) await update($, terminalOpen, () => false)
@@ -445,9 +450,7 @@ export const register: Register = (on, options) => {
     // `claude -p` run from a Rex pane inherits REX_BLOCK: with nobody to look, it opens nothing.
     if (isOpening && (paneMode === 'app' || e.isInteractive)) void openPane($, context, 'start').catch(() => undefined)
     if (!isOpening) await refreshPaneSeat($).catch(() => undefined)
-    // A reload runs this again and drops the requests in flight: no card goes on waiting for them.
-    await update($, asking, () => [])
-    // Nor does an offer, whose timer the reload dropped.
+    // The reload dropped the offer's timer too.
     await update($, viewOffer, () => null)
 
     $.clock.every(1_000, () => {
@@ -738,7 +741,7 @@ export const register: Register = (on, options) => {
       const path = persistedPath(ran)
       const persistedText = path === null ? null : await $.fs.read(path).catch(() => null)
       const fields = outcome(ran, persistedText)
-      await patch($, id, () => ({ ...fields, endedAt, stdout: tail(fields.stdout), stderr: tail(fields.stderr) }))
+      await finish($, call, { ...fields, endedAt, stdout: tail(fields.stdout), stderr: tail(fields.stderr) })
     } catch {
       // Same: never let the view change what the model gets.
     }
