@@ -1,6 +1,6 @@
 {
   "name": "shell-lens",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "author": {
     "name": "nico-c-hublo"
   },
@@ -16,7 +16,7 @@
     "pane": {
       "type": "string",
       "title": "Where the pane opens",
-      "description": "app: beside the transcript, drawn by Claude Code. terminal: in a pane of the multiplexer Claude Code runs in (Rex), right of Claude Code's pane, run by bun or node 22 or newer; without either, the pane opens in Claude Code.",
+      "description": "app: beside the transcript, drawn by Claude Code. terminal: in a pane of the multiplexer Claude Code runs in (Rex, Herdr, Herdr's app or tmux), right of Claude Code's pane, run by bun or node 22 or newer; without either, the pane opens in Claude Code.",
       "options": ["app", "terminal"],
       "default": "app"
     },

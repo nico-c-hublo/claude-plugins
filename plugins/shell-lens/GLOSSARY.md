@@ -21,5 +21,9 @@ One command shown over the multiplexer's window, in words and code beside what i
 _Avoid_: float, overlay, popup, expanded card (a card opened in a pane)
 
 **Multiplexer**:
-The terminal program that holds Claude Code's pane and can open the terminal pane beside it: Rex, Herdr or tmux.
+The program that holds Claude Code's pane and can open the terminal pane beside it: Rex, Herdr, the Herdr app or tmux.
 _Avoid_: host, terminal
+
+**Herdr**, **the Herdr app**:
+Two programs of the same makers. Herdr runs in a terminal (`herdr`); the Herdr app is a desktop window (`herdr-app`) over terminals its core runs (`hc`).
+_Avoid_: Herdr for the app
